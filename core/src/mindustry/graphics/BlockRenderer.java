@@ -530,13 +530,17 @@ public class BlockRenderer{
 
     /** Process all blocks to draw. */
     public void processBlocks(){
+        processBlocks(true);
+    }
+
+    public void processBlocks(boolean updateFloorEffects){
         int avgx = (int)(camera.position.x / tilesize);
         int avgy = (int)(camera.position.y / tilesize);
 
         int rangex = (int)(camera.width / tilesize / 2);
         int rangey = (int)(camera.height / tilesize / 2);
 
-        if(!state.isPaused()){
+        if(updateFloorEffects && !state.isPaused()){
             int updates = updateFloors.size;
             var uitems = updateFloors.items;
             for(int i = 0; i < updates; i++){
@@ -675,10 +679,14 @@ public class BlockRenderer{
     }
 
     public void drawBlocks(){
+        drawBlocks(true);
+    }
+
+    public void drawBlocks(boolean drawInputOverlays){
         if (ClientVars.hidingBlocks) return;
         Team pteam = player.team();
 
-        drawDestroyed();
+        if(drawInputOverlays) drawDestroyed();
 
         if(chunksToDraw.size > 0){
 
@@ -870,7 +878,7 @@ public class BlockRenderer{
             }
         }
 
-        if (settings.getBool("drawcursors")) {
+        if (drawInputOverlays && settings.getBool("drawcursors")) {
             Draw.z(Layer.space);
             Draw.color(Color.red, .3f);
             boolean ints = Fonts.def.usesIntegerPositions();

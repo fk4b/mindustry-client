@@ -104,6 +104,12 @@ public final class FogRenderer{
             Draw.proj(Core.camera);
         }
 
+        drawOverlay();
+    }
+
+    /** Paint the current player's fog over another viewport using the main pass's textures. */
+    public void drawOverlay(){
+        if(fogControl.getDiscovered(player.team()) == null) return;
         if(state.rules.staticFog){
             staticFog.getTexture().setFilter(TextureFilter.linear);
         }

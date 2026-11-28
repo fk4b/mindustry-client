@@ -931,6 +931,8 @@ public class PanelFragment extends Table{
             () -> settings.getBool("projectors", false), () -> settings.put("projectors", !settings.getBool("projectors", false)), null);
         tile(map, col, Icon.grid, bundle.get("client.morj.btn.mi2map"), "@client.fdpanel.mi2map",
             () -> settings.getBool("mi2map", false), () -> settings.put("mi2map", !settings.getBool("mi2map", false)), null);
+        tile(map, col, Icon.eye, bundle.get("client.morj.btn.watch"), "@client.fdpanel.watch",
+            null, WatchWindows::open, null);
         tile(map, col, Icon.diagonal, bundle.get("client.morj.btn.wpath"), "@client.fdpanel.wavepath",
             () -> settings.getBool("wavepath", true), () -> settings.put("wavepath", !settings.getBool("wavepath", true)), null);
         tile(map, col, Icon.warning, bundle.get("client.morj.btn.whp"), "@client.fdpanel.wavehp",

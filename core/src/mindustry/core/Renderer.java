@@ -14,6 +14,7 @@ import arc.struct.*;
 import arc.util.*;
 import mindustry.*;
 import mindustry.client.*;
+import mindustry.client.morj.WatchWindows;
 import mindustry.content.*;
 import mindustry.game.EventType.*;
 import mindustry.gen.*;
@@ -227,6 +228,7 @@ public class Renderer implements ApplicationListener{
             }
 
             camera.position.sub(camShakeOffset);
+            WatchWindows.renderNext();
         }
 
         //glGetError can be expensive, so only check it periodically
@@ -447,6 +449,46 @@ public class Renderer implements ApplicationListener{
         Draw.sort(false);
 
         Events.fire(Trigger.postDraw);
+    }
+
+    /** Draw a second camera without running the main camera's input, HUD or draw events. */
+    public void drawWatchView(Camera view, FrameBuffer target){
+        Camera mainCamera = camera;
+        boolean water = animateWater, shields = animateShields, lighting = drawLight;
+        target.begin(clearColor);
+        try{
+            camera = view;
+            view.update();
+            Lod.update(target.getWidth() / view.width);
+            animateWater = animateShields = drawLight = false;
+            Draw.reset();
+            Draw.proj(view);
+            blocks.processBlocks(false);
+            Draw.sort(true);
+
+            Draw.draw(Layer.floor, blocks.floor::drawFloor);
+            Draw.draw(Layer.block - 1f, blocks::drawShadows);
+            Draw.draw(Layer.block - 0.09f, () -> {
+                blocks.floor.beginDraw();
+                blocks.floor.drawLayer(CacheLayer.walls);
+            });
+            Draw.drawRange(Layer.blockBuilding, () -> Draw.shader(Shaders.blockbuild, true), Draw::shader);
+            blocks.drawBlocks(false);
+            Groups.draw.draw(Drawc::draw);
+            if(enableDarkness) Draw.draw(Layer.darkness, blocks::drawDarkness);
+            if(state.rules.fog) Draw.draw(Layer.fogOfWar, fog::drawOverlay);
+            Draw.flush();
+        }finally{
+            Draw.sort(false);
+            Draw.reset();
+            target.end();
+            camera = mainCamera;
+            animateWater = water;
+            animateShields = shields;
+            drawLight = lighting;
+            Lod.update();
+            Draw.proj(mainCamera);
+        }
     }
 
     protected void drawBackground(){
