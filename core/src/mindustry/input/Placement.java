@@ -1319,7 +1319,8 @@ public class Placement{
     private static void smartCalculateBridges(Seq<BuildPlan> plans, BridgePlacer bridge, Boolf<Block> avoid){
         Boolf<BuildPlan> placeable = plan ->
         (plan.placeable(player.team()) || (plan.tile() != null && plan.tile().block() == plan.block && plan.tile().interactable(player.team()))) &&  //don't count the same block as inaccessible
-        !(plan != plans.first() && plan.build() != null && plan.build().rotation != plan.rotation && avoid.get(plan.tile().block()));
+        (plan.block instanceof Junction || plan == plans.first() || plan.build() == null ||
+            plan.build().rotation == plan.rotation || !avoid.get(plan.tile().block()));
 
         var result = plans1.clear();
 
