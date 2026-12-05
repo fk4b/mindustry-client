@@ -1,6 +1,7 @@
 package mindustry.world.blocks.distribution;
 
 import arc.*;
+import arc.graphics.*;
 import arc.graphics.g2d.*;
 import arc.math.*;
 import arc.scene.ui.layout.*;
@@ -84,6 +85,16 @@ public class Sorter extends Block{
             }
 
             super.draw();
+
+            if(sortItem != null){
+                TextureRegion icon = sortItem.fullIcon;
+                float size = tilesize * 0.6f;
+                float scale = size / Math.max(icon.width, icon.height);
+                Draw.color(Color.darkGray);
+                Fill.square(x, y, size / 2f + 0.25f);
+                Draw.color();
+                Draw.rect(icon, x, y, icon.width * scale, icon.height * scale);
+            }
         }
 
         @Override

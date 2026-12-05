@@ -38,6 +38,7 @@ public class Renderer implements ApplicationListener{
     public final OverlayRenderer overlays = new OverlayRenderer();
     public final LightRenderer lights = new LightRenderer();
     public final Pixelator pixelator = new Pixelator();
+    private @Nullable SuperGraphics superGraphics;
     public PlanetRenderer planets;
 
     public @Nullable Bloom bloom;
@@ -102,6 +103,10 @@ public class Renderer implements ApplicationListener{
     @Override
     public void init(){
         planets = new PlanetRenderer();
+        int renderScale = SuperGraphics.loadScale();
+        if(renderScale > 1){
+            superGraphics = new SuperGraphics(renderScale);
+        }
 
         if(settings.getBool("bloom", true)){
             setupBloom();
@@ -178,7 +183,7 @@ public class Renderer implements ApplicationListener{
         drawLight = settings.getBool("drawlight", true);
         showPings = settings.getBool("showpings", true);
         showOtherBuildPlans = settings.getBool("showotherbuildplans", true);
-        pixelate = settings.getBool("pixelate");
+        pixelate = superGraphics == null && settings.getBool("pixelate");
 
         //don't bother drawing landing animation if core is null
         if(launchAnimator == null) landTime = 0f;
@@ -221,7 +226,9 @@ public class Renderer implements ApplicationListener{
                 shakeIntensity = 0f;
             }
 
-            if(renderer.pixelate){
+            if(superGraphics != null){
+                superGraphics.draw(this::draw);
+            }else if(pixelate){
                 pixelator.drawPixelate();
             }else{
                 draw();
@@ -268,6 +275,7 @@ public class Renderer implements ApplicationListener{
 
     @Override
     public void dispose(){
+        if(superGraphics != null) superGraphics.dispose();
         Events.fire(new DisposeEvent());
     }
 

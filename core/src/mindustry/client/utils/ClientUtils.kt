@@ -553,8 +553,9 @@ fun parseBool(arg: String) = arg.lowercase().startsWith("y") || arg.lowercase().
 /** Returns true if right, false if left. */
 fun rotationDirection(old: Int, new: Int) = old < new && (old != 0 || new != 3) || old == 3 && new == 0
 
-fun restartGame(){
-    if(!Core.settings.getBool("autorestart", true)){
+@JvmOverloads
+fun restartGame(manual: Boolean = false){
+    if(!manual && !Core.settings.getBool("autorestart", true)){
         return
     }
     if(!Core.settings.getBool("realautorestart", !OS.hasProp("running-under-external-launcher"))){

@@ -817,6 +817,7 @@ public class SettingsMenuDialog extends BaseDialog{
         }
 
         graphics.checkPref("effects", true);
+        graphics.choicePref(SuperGraphics.setting, 0, 3, choice -> promptGraphicsRestart());
         graphics.checkPref("atmosphere", true);
         graphics.checkPref("drawlight", true);
         graphics.checkPref("destroyedblocks", true);
@@ -1025,6 +1026,21 @@ public class SettingsMenuDialog extends BaseDialog{
         }
     }
 
+    private void promptGraphicsRestart(){
+        settings.forceSave();
+        if(mobile){
+            ui.showInfo("@setting.supergraphics.restart.manual");
+            return;
+        }
+
+        String message = state.isGame() || ui.editor.isShown()
+            ? "@setting.supergraphics.restart.ingame"
+            : "@setting.supergraphics.restart.message";
+        ui.showCustomConfirm("@setting.supergraphicsmode.name", message,
+            "@setting.supergraphics.restart.now", "@setting.supergraphics.restart.later",
+            () -> ClientUtils.restartGame(true), () -> {});
+    }
+
     public static class SettingsTable extends Table{
         protected Seq<Setting> list = new Seq<>();
         private static Seq<Setting> listSorted = new Seq<>();
@@ -1093,6 +1109,10 @@ public class SettingsMenuDialog extends BaseDialog{
 
         /** A row of buttons instead of a 0..n slider. Labels are client.choice.name.0 ... */
         public void choicePref(String name, int def, int count){
+            choicePref(name, def, count, null);
+        }
+
+        public void choicePref(String name, int def, int count, @Nullable Intc changed){
             settings.defaults(name, def);
             String[] labels = new String[count];
             for(int i = 0; i < count; i++) labels[i] = bundle.get("client.choice." + name + "." + i);
@@ -1108,7 +1128,11 @@ public class SettingsMenuDialog extends BaseDialog{
                         row.left().defaults().height(36f).pad(2f);
                         for(int i = 0; i < labels.length; i++){
                             int value = i;
-                            TextButton button = row.button(labels[i], Styles.togglet, () -> settings.put(name, value)).minWidth(108f).get();
+                            TextButton button = row.button(labels[i], Styles.togglet, () -> {
+                                if(settings.getInt(name, def) == value) return;
+                                settings.put(name, value);
+                                if(changed != null) changed.get(value);
+                            }).minWidth(108f).get();
                             group.add(button);
                             button.setChecked(saved == value);
                             if((i + 1) % 4 == 0) row.row();
