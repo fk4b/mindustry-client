@@ -715,6 +715,7 @@ public class SettingsMenuDialog extends BaseDialog{
         game.checkPref("savecreate", true);
 //        game.checkPref("blockreplace", true); We have this as a client setting in foo's
         game.checkPref("conveyorpathfinding", true);
+        if(!mobile) game.checkPref("rightangleconveyors", true);
         game.checkPref("vanillaplacementpath", false);
         if(!mobile) game.checkPref("fooplacementalt", false);
         game.checkPref("hints", true);

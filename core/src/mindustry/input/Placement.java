@@ -788,17 +788,50 @@ public class Placement{
     }
 
     public static Seq<Point2> pathfindLine(boolean conveyors, int startX, int startY, int endX, int endY){
+        return pathfindLine(conveyors ? control.input.block : null, startX, startY, endX, endY);
+    }
+
+    static Seq<Point2> pathfindLine(Block block, int startX, int startY, int endX, int endY){
         Pools.freeAll(points);
         points.clear();
-        if(conveyors && Core.settings.getBool("conveyorpathfinding")){
-            if(astar(startX, startY, endX, endY, Core.settings.getBool("vanillaplacementpath", false))){
-                return points;
-            }else{
-                return normalizeLine(startX, startY, endX, endY);
+        boolean findPath = block != null && block.conveyorPlacement && Core.settings.getBool("conveyorpathfinding", true);
+        if(!mobile && (block instanceof Conveyor || block instanceof StackConveyor || block instanceof Duct)
+            && Core.settings.getBool("rightangleconveyors", true)){
+            // Start along the longer axis. Try the other elbow before routing around obstacles.
+            boolean horizontal = Math.abs(endX - startX) >= Math.abs(endY - startY);
+            if(tryCorner(block, startX, startY, endX, endY, horizontal, findPath)) return points;
+            if(startX != endX && startY != endY && tryCorner(block, startX, startY, endX, endY, !horizontal, true)) return points;
+            if(!astar(block, startX, startY, endX, endY, true)){
+                // Keep the full preview even when the destination is unreachable.
+                Pools.freeAll(points);
+                points.clear();
+                tryCorner(block, startX, startY, endX, endY, horizontal, false);
             }
-        }else{
-            return bres.lineNoDiagonal(startX, startY, endX, endY, Pools.get(Point2.class, Point2::new), points);
+            return points;
         }
+        if(findPath){
+            return astar(block, startX, startY, endX, endY, Core.settings.getBool("vanillaplacementpath", false))
+                ? points : normalizeLine(startX, startY, endX, endY);
+        }
+        return bres.lineNoDiagonal(startX, startY, endX, endY, Pools.get(Point2.class, Point2::new), points);
+    }
+
+    private static boolean tryCorner(Block block, int x, int y, int endX, int endY, boolean horizontal, boolean check){
+        points.add(Pools.obtain(Point2.class, Point2::new).set(x, y));
+        while(x != endX || y != endY){
+            if(x != endX && (horizontal || y == endY)){
+                x += Integer.compare(endX, x);
+            }else{
+                y += Integer.compare(endY, y);
+            }
+            if(check && (x != endX || y != endY) && !Build.validPlaceIgnoreUnits(block, player.team(), x, y, -1, true, true)){
+                Pools.freeAll(points);
+                points.clear();
+                return false;
+            }
+            points.add(Pools.obtain(Point2.class, Point2::new).set(x, y));
+        }
+        return true;
     }
 
     /**
@@ -825,20 +858,13 @@ public class Placement{
             out.add(new Point2(startX, startY));
             return true;
         }
-        // temporarily ensure heuristics see the right block
-        Block prev = control.input != null ? control.input.block : null;
-        if(control.input != null) control.input.block = block;
-        try{
-            Pools.freeAll(points);
-            points.clear();
-            if(!astar(startX, startY, endX, endY, false)) return false;
-            for(Point2 p : points){
-                out.add(new Point2(p.x, p.y));
-            }
-            return out.size > 0;
-        }finally{
-            if(control.input != null) control.input.block = prev;
+        Pools.freeAll(points);
+        points.clear();
+        if(!astar(block, startX, startY, endX, endY, false)) return false;
+        for(Point2 p : points){
+            out.add(new Point2(p.x, p.y));
         }
+        return out.size > 0;
     }
 
     /**
@@ -1267,7 +1293,11 @@ public class Placement{
         var base = tmpPoints2;
         var result = tmpPoints.clear();
 
-        base.selectFrom(points, p -> p == points.first() || p == points.peek() || Build.validPlace(block, player.team(), p.x, p.y, rotation));
+        base.selectFrom(points, p -> p == points.first() || p == points.peek()
+            || Build.validPlace(block, player.team(), p.x, p.y, rotation)
+            // An isolated bridge can carry the line through a gap without replacing it.
+            || (block instanceof ItemBridge && world.build(p.x, p.y) instanceof ItemBridge.ItemBridgeBuild bridge
+                && bridge.block == block && bridge.team == player.team() && bridge.link == -1 && bridge.incoming.isEmpty()));
         boolean addedLast = false;
 
         outer:
@@ -1428,9 +1458,7 @@ public class Placement{
         calculateBridges(plans, new DirectionBridgePlacer(bridge), avoid);
     }
 
-    private static float tileHeuristic(Tile tile, Tile other, boolean vanilla){
-        Block block = control.input.block;
-
+    private static float tileHeuristic(Block block, Tile tile, Tile other, boolean vanilla){
         if(!Build.validPlace(block, player.team(), other.x, other.y, -1)){ //-1 to allow placing right-facing conv on right-facing conv
             return 20;
             //why is this 20? I forgot how A* works but isn't that a bit low? Pathfinder uses 6000 right?
@@ -1462,8 +1490,7 @@ public class Placement{
         return Math.min((int)(d * 2f), 255);
     }
 
-    private static boolean validNode(Tile tile, Tile other){
-        Block block = control.input.block;
+    private static boolean validNode(Block block, Tile other){
         if(block != null && block.canReplace(other.block())){
             return true;
         }else{
@@ -1471,7 +1498,7 @@ public class Placement{
         }
     }
 
-    private static boolean astar(int startX, int startY, int endX, int endY, boolean vanilla){
+    private static boolean astar(Block block, int startX, int startY, int endX, int endY, boolean vanilla){
         Tile start = world.tile(startX, startY);
         Tile end = world.tile(endX, endY);
         if(start == end || start == null || end == null) return false;
@@ -1481,7 +1508,7 @@ public class Placement{
         parents.clear();
 
         int nodeLimit = 10000;
-        if(!(vanilla ? searchVanilla(start, end, nodeLimit) : searchDiagonal(start, end, nodeLimit))) return false;
+        if(!(vanilla ? searchVanilla(block, start, end, nodeLimit) : searchDiagonal(block, start, end, nodeLimit))) return false;
         int total = 0;
 
         points.add(Pools.obtain(Point2.class, Point2::new).set(endX, endY));
@@ -1502,7 +1529,7 @@ public class Placement{
         return true;
     }
 
-    private static boolean searchVanilla(Tile start, Tile end, int nodeLimit){
+    private static boolean searchVanilla(Block block, Tile start, Tile end, int nodeLimit){
         PQueue<Tile> queue = new PQueue<>(10, (a, b) -> Float.compare(
             costs.get(a.pos(), 0f) + distanceHeuristic(a.x, a.y, end.x, end.y),
             costs.get(b.pos(), 0f) + distanceHeuristic(b.x, b.y, end.x, end.y)));
@@ -1515,9 +1542,9 @@ public class Placement{
             closed.add(next.pos());
             for(Point2 direction : Geometry.d4){
                 Tile child = next.nearby(direction);
-                if(child != null && validNode(next, child) && closed.add(child.pos())){
+                if(child != null && validNode(block, child) && closed.add(child.pos())){
                     parents.put(child.pos(), next.pos());
-                    costs.put(child.pos(), cost + tileHeuristic(next, child, true));
+                    costs.put(child.pos(), cost + tileHeuristic(block, next, child, true));
                     queue.add(child);
                 }
             }
@@ -1525,7 +1552,7 @@ public class Placement{
         return false;
     }
 
-    private static boolean searchDiagonal(Tile start, Tile end, int nodeLimit){
+    private static boolean searchDiagonal(Block block, Tile start, Tile end, int nodeLimit){
         int totalNodes = 0;
 
         //Честный A* без штрафа за повороты: все монотонные пути одной длины равны,
@@ -1547,8 +1574,8 @@ public class Placement{
             for(Point2 point : Geometry.d4){
                 int newx = next.x + point.x, newy = next.y + point.y;
                 Tile child = world.tile(newx, newy);
-                if(child != null && !closed.contains(child.pos()) && validNode(next, child)){
-                    float c = baseCost + tileHeuristic(next, child, false);
+                if(child != null && !closed.contains(child.pos()) && validNode(block, child)){
+                    float c = baseCost + tileHeuristic(block, next, child, false);
                     if(c < costs.get(child.pos(), Float.POSITIVE_INFINITY)){
                         parents.put(child.pos(), next.pos());
                         costs.put(child.pos(), c);

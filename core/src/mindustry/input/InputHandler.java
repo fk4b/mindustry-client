@@ -1942,6 +1942,24 @@ public abstract class InputHandler implements InputProcessor, GestureListener{
         }
     }
 
+    private @Nullable BuildPlan queuedBridgeAt(int x, int y, ItemBridge bridge){
+        return playerPlanTree.find(x * tilesize, y * tilesize, 1, 1,
+            other -> !other.breaking && other.x == x && other.y == y && other.block == bridge);
+    }
+
+    /** A second drag can start on the last bridge of a line still in the build queue. */
+    private boolean extendQueuedBridge(BuildPlan plan){
+        if(!(plan.block instanceof ItemBridge bridge) || !(plan.config instanceof Point2 offset)
+            || (offset.x == 0 && offset.y == 0) || !bridge.positionsValid(0, 0, offset.x, offset.y)) return false;
+
+        BuildPlan queued = queuedBridgeAt(plan.x, plan.y, bridge);
+        if(queued == null) return false;
+
+        // Keep the original queue position and construction progress.
+        queued.config = offset;
+        return true;
+    }
+
     /** Reconfigure an already-built block from a plan. True = plan consumed. */
     private boolean queueExistingPlanConfig(BuildPlan plan){
         if(plan == null || plan.block == null || plan.config == null) return false;
@@ -2035,7 +2053,7 @@ public abstract class InputHandler implements InputProcessor, GestureListener{
             }
 
             // Already-built same block: apply config on confirm, never while dragging the line.
-            if(queueExistingPlanConfig(plan)){
+            if(queueExistingPlanConfig(plan) || (!freeze && extendQueuedBridge(plan))){
                 continue;
             }
 
@@ -3074,7 +3092,7 @@ public abstract class InputHandler implements InputProcessor, GestureListener{
             && block.canReplace(end.block) && block.canReplace(start.block)){
                 points = Placement.upgradeLine(startX, startY, endX, endY);
             }else{
-                points = Placement.pathfindLine(block != null && block.conveyorPlacement, startX, startY, endX, endY);
+                points = Placement.pathfindLine(block, startX, startY, endX, endY);
             }
         }else if(block != null && block.allowRectanglePlacement){
             points = Placement.normalizeRectangle(startX, startY, endX, endY, block.size);
@@ -3085,6 +3103,18 @@ public abstract class InputHandler implements InputProcessor, GestureListener{
             Point2 secondToLast = points.get(points.size - 2);
             if(!(world.build(secondToLast.x, secondToLast.y) instanceof ChainedBuilding)){
                 endRotation = end.rotation;
+            }
+        }
+
+        if(block instanceof ItemBridge bridge && !Core.input.shift() && points.size > 2 && playerPlanTree.totalObjects > 0){
+            // Leave room to jump over a crossing before the line is reduced to range-spaced nodes.
+            boolean horizontal = points.first().y == points.peek().y;
+            for(int i = points.size - 2; i > 0; i--){
+                Point2 p = points.get(i);
+                BuildPlan queued = queuedBridgeAt(p.x, p.y, bridge);
+                if(queued != null && queued.config instanceof Point2 link && (horizontal ? link.y != 0 : link.x != 0)){
+                    points.remove(i);
+                }
             }
         }
 
