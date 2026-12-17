@@ -121,6 +121,12 @@ public class Placement{
         return b == Blocks.conveyor || b == Blocks.titaniumConveyor || b == Blocks.armoredConveyor;
     }
 
+    static boolean reversesConveyor(Block block, Building existing, int rotation){
+        return Math.abs(existing.rotation - rotation) == 2 &&
+            ((block instanceof Conveyor && existing.block instanceof Conveyor) ||
+             (block instanceof Duct && existing.block instanceof Duct));
+    }
+
     public static boolean isConduitLine(Block b){
         return b == Blocks.conduit || b == Blocks.pulseConduit || b == Blocks.platedConduit;
     }
@@ -1350,7 +1356,8 @@ public class Placement{
         Boolf<BuildPlan> placeable = plan ->
         (plan.placeable(player.team()) || (plan.tile() != null && plan.tile().block() == plan.block && plan.tile().interactable(player.team()))) &&  //don't count the same block as inaccessible
         (plan.block instanceof Junction || plan == plans.first() || plan.build() == null ||
-            plan.build().rotation == plan.rotation || !avoid.get(plan.tile().block()));
+            plan.build().rotation == plan.rotation || reversesConveyor(plan.block, plan.build(), plan.rotation) ||
+            !avoid.get(plan.tile().block()));
 
         var result = plans1.clear();
 

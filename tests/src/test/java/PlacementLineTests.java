@@ -108,6 +108,62 @@ class PlacementLineTests{
     }
 
     @Test
+    void reverseConveyorsInsteadOfBridgingOverThem(){
+        input.block = Blocks.conveyor;
+        for(int x = 5; x <= 7; x++){
+            world.tile(x, 2).setBlock(Blocks.conveyor, Team.sharded, 0);
+        }
+        input.drag(10, 2, 2, 2);
+        assertEquals(9, input.linePlans.size);
+        assertEquals(9, player.unit().plans.size);
+        for(BuildPlan plan : player.unit().plans){
+            assertSame(Blocks.conveyor, plan.block);
+            assertEquals(2, plan.rotation);
+            if(plan.x >= 5 && plan.x <= 7) assertTrue(plan.isRotation(player.team()));
+        }
+    }
+
+    @Test
+    void ctrlDragReversesDuctsAlongSecondLeg(){
+        state.rules.planet = Planets.sun;
+        holdCtrl(Blocks.duct);
+        world.tile(10, 4).setBlock(Blocks.duct, Team.sharded, 3);
+        assertEquals(1, turns(2, 2, 10, 7));
+        BuildPlan plan = input.linePlans.find(p -> p.x == 10 && p.y == 4);
+        assertTrue(plan.isRotation(player.team()));
+        assertEquals(1, plan.rotation);
+    }
+
+    @Test
+    void reverseConveyorAtEndOfDrag(){
+        input.block = Blocks.titaniumConveyor;
+        world.tile(2, 7).setBlock(input.block, Team.sharded, 3);
+        input.drag(2, 2, 2, 7);
+        assertEquals(1, input.linePlans.peek().rotation);
+        assertEquals(7, player.unit().plans.last().y);
+        assertTrue(player.unit().plans.last().isRotation(player.team()));
+    }
+
+    @Test
+    void sideConnectionKeepsExistingOutputDirection(){
+        input.block = Blocks.conveyor;
+        world.tile(2, 7).setBlock(input.block, Team.sharded, 0);
+        input.updatePreview(2, 2, 2, 7);
+        assertEquals(0, input.linePlans.peek().rotation);
+    }
+
+    @Test
+    void perpendicularConveyorStillUsesJunctionAndWallStillNeedsBridge(){
+        input.block = Blocks.conveyor;
+        world.tile(4, 2).setBlock(Blocks.conveyor, Team.sharded, 1);
+        world.tile(8, 2).setBlock(Blocks.copperWall, Team.sharded);
+        input.updatePreview(2, 2, 10, 2);
+        assertSame(Blocks.junction, input.linePlans.find(p -> p.x == 4).block);
+        assertFalse(input.linePlans.contains(p -> p.x == 8));
+        assertEquals(2, input.linePlans.count(p -> p.block == Blocks.itemBridge));
+    }
+
+    @Test
     void ctrlConveyorsTurnOnceAlongLongerAxis(){
         state.rules.planet = Planets.sun; // Mixed tech for Serpulo and Erekir belts.
         for(Block block : new Block[]{Blocks.conveyor, Blocks.titaniumConveyor, Blocks.armoredConveyor,

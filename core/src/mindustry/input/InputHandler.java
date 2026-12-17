@@ -3101,7 +3101,9 @@ public abstract class InputHandler implements InputProcessor, GestureListener{
         }
         if(points.size > 1 && end instanceof ChainedBuilding){
             Point2 secondToLast = points.get(points.size - 2);
-            if(!(world.build(secondToLast.x, secondToLast.y) instanceof ChainedBuilding)){
+            int incoming = Tile.relativeTo((float)secondToLast.x, secondToLast.y, endX, endY);
+            if(!(world.build(secondToLast.x, secondToLast.y) instanceof ChainedBuilding)
+                && !Placement.reversesConveyor(block, end, incoming)){
                 endRotation = end.rotation;
             }
         }
