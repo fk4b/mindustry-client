@@ -31,11 +31,11 @@ import static mindustry.Vars.*;
 
 /**
  * Авторасстановка буров на жилу.
- * Клавиша (по умолчанию H) -> клик по жиле -> выбор бура -> клик по точке, куда вывести руду.
+ * Клавиша (по умолчанию F10) -> клик по жиле -> выбор бура -> клик по точке, куда вывести руду.
  *
  * Раскладка: ряды конвейеров через каждые (2 * размер бура + 1) тайлов, буры по обе стороны ряда.
- * Ряды сходятся в один конвейер-коллектор сбоку поля, от его конца строится маршрут до точки вывода.
- * Если включено ограничение, самые бедные буры отбрасываются, пока суммарный выход не влезет в один конвейер.
+ * Ряды каждого участка сходятся в коллектор сбоку поля, от его конца строится маршрут до точки вывода.
+ * Если включено ограничение, самые бедные буры отбрасываются до достижения лимита линии.
  * Перед установкой раскладка фиксируется на шаге подтверждения: видны цена, время стройки и заполнение каждого бура.
  */
 public class AutoDrillPlacer{
@@ -85,8 +85,10 @@ public class AutoDrillPlacer{
     private static final Seq<Tile> tmpTiles = new Seq<>();
     //тайлы, занятые ещё не построенными планами игрока - например, только что поставленным соседним полем
     private static final IntSet plannedTiles = new IntSet();
+    // Соседние полосы могут идти параллельно, но бур не должен кормить вторую линию.
+    private static final IntSet noDrills = new IntSet(), noTransport = new IntSet();
 
-    private static class Layout{
+    static class Layout{
         final Seq<BuildPlan> plans = new Seq<>();
         final IntSet occupied = new IntSet();
         int drills, conveyors, route = -1; //route: -1 без маршрута, -2 путь не найден
@@ -95,6 +97,11 @@ public class AutoDrillPlacer{
         final ItemSeq cost = new ItemSeq();
         float buildTime; //в тиках при скорости стройки 1
         BuildPlan end; //последний тайл коллектора, от него идёт маршрут
+        BuildPlan output;
+        Tile target;
+        Building receiver;
+        int lines = 1;
+        Seq<Layout> lanes;
         int flowRot;
         final IntSeq bridgeLinks = new IntSeq(); //пары (мост, следующий мост или -1)
     }
@@ -243,7 +250,7 @@ public class AutoDrillPlacer{
         veinSet.clear();
     }
 
-    private static void hoverVein(Tile tile){
+    static void hoverVein(Tile tile){
         //тайлы под зданиями (в т.ч. брошенными) не жила: там бур не встанет, а заливка уходила бы под ними на соседнюю руду или песок
         if(tile == null || tile.drop() == null || tile.build != null || tile.block().isStatic()){
             resetVein();
@@ -273,7 +280,13 @@ public class AutoDrillPlacer{
     }
 
     private static float transportSpeed(){
-        return bridgeTransport() ? bridge.displayedSpeed : conveyor.displayedSpeed;
+        float speed = bridgeTransport() || (chess() && bridge != null) ? bridge.displayedSpeed : conveyor.displayedSpeed;
+        return Core.settings.getBool("autodrill-route", true) ? Math.min(speed, useBridges() ? bridge.displayedSpeed : conveyor.displayedSpeed) : speed;
+    }
+
+    private static int maxLines(){
+        return Core.settings.getBool("autodrill-multi", false) && Core.settings.getBool("autodrill-route", true)
+            ? Mathf.clamp(Core.settings.getInt("autodrill-lines", 2), 2, 4) : 1;
     }
 
     private static float capRate(){
@@ -281,10 +294,10 @@ public class AutoDrillPlacer{
     }
 
     /** На огромной жиле берём только ближайшие к клику тайлы - с запасом на то, что буры покроют не всю руду. */
-    private static void focus(Drill d){
+    private static void focus(Drill d, int lines){
         int n = vein.size;
         float cap = capRate();
-        if(cap < Float.MAX_VALUE) n = Math.min(n, Mathf.ceil(cap / drillRate(d, 1) * 1.7f) + d.size * d.size * 2);
+        if(cap < Float.MAX_VALUE) n = Math.min(n, lines * (Mathf.ceil(cap / drillRate(d, 1) * 1.7f) + d.size * d.size * 2));
         focusCount = n;
         fx0 = fy0 = Integer.MAX_VALUE;
         fx1 = fy1 = Integer.MIN_VALUE;
@@ -299,9 +312,7 @@ public class AutoDrillPlacer{
         focusY = Point2.y(vein.first());
     }
 
-    private static void selectVein(){
-        if(item == null) return;
-
+    static boolean availableBlocks(){
         drills.clear();
         for(Block b : content.blocks()){
             //буры с питанием (лазерный, воздушный) пропускаем: им ещё нужны энергия и вода, это автоматикой не подвести
@@ -318,13 +329,19 @@ public class AutoDrillPlacer{
             }
         }
         bridge = (BufferedItemBridge)content.blocks().find(b -> b instanceof BufferedItemBridge && b.isPlaceable() && b.unlockedNow() && b.environmentBuildable());
-        if(drills.isEmpty() || conveyors.isEmpty()){
-            ui.showInfoFade(drills.isEmpty() ? Core.bundle.format("client.drill.nodrill", item.localizedName) : Core.bundle.get("client.drill.noconveyor"));
-            return;
-        }
+        if(drills.isEmpty() || conveyors.isEmpty()) return false;
         String saved = Core.settings.getString("autodrill-conveyor", "");
         conveyor = conveyors.find(c -> c.name.equals(saved));
         if(conveyor == null) conveyor = conveyors.first();
+        return true;
+    }
+
+    private static void selectVein(){
+        if(item == null) return;
+        if(!availableBlocks()){
+            ui.showInfoFade(drills.isEmpty() ? Core.bundle.format("client.drill.nodrill", item.localizedName) : Core.bundle.get("client.drill.noconveyor"));
+            return;
+        }
 
         if(vein.size >= maxVein) ui.showInfoFade(Core.bundle.format("client.drill.veincap", maxVein));
         drill = null;
@@ -424,10 +441,82 @@ public class AutoDrillPlacer{
     }
 
     /** @param target точка вывода, null - без маршрута (превью для кнопок). */
-    private static Layout compute(Drill d, Tile target){
-        drillCache.clear();
+    static Layout compute(Drill d, Tile target){
         collectPlanned();
-        focus(d);
+        focus(d, 1);
+        Layout best = single(d, target);
+        int lines = maxLines();
+        if(lines > 1 && (best == null || best.route == -2 || best.rawRate > best.rate + 0.001f || focusCount < vein.size || capRate() == Float.MAX_VALUE)){
+            focus(d, lines);
+            Layout more = multiple(d, target, lines);
+            if(more != null && (best == null || best.route == -2 || more.rate > Math.min(best.rate, transportSpeed()) + 0.001f)) best = more;
+            else focus(d, 1);
+        }
+        if(best != null) summarize(best);
+        return best;
+    }
+
+    /** Divide the patch across the direction of travel. Each strip gets its own collector and route. */
+    private static Layout multiple(Drill d, Tile target, int count){
+        boolean horizontal = target == null || Math.abs(target.x - focusX) >= Math.abs(target.y - focusY);
+        int lo = horizontal ? fy0 : fx0, hi = horizontal ? fy1 : fx1;
+        count = Math.min(count, (hi - lo + 1) / d.size);
+        if(count < 2) return null;
+        Layout total = new Layout();
+        total.lanes = new Seq<>();
+        int spacing = useBridges() ? 2 : 1;
+        for(int i = 0; i < count; i++){
+            int begin = lo + (hi - lo + 1) * i / count;
+            int end = lo + (hi - lo + 1) * (i + 1) / count - 1;
+            if(horizontal){
+                fy0 = begin;
+                fy1 = end;
+            }else{
+                fx0 = begin;
+                fx1 = end;
+            }
+            Tile goal = target;
+            if(target != null && target.build == null){
+                int offset = (i - count / 2) * spacing;
+                goal = world.tile(target.x + (horizontal ? 0 : offset), target.y + (horizontal ? offset : 0));
+                if(goal == null || goal.build != null) continue;
+            }
+            Layout lane = single(d, goal);
+            if(lane == null || lane.route == -2) continue;
+            if(goal != null && goal.build == null && lane.output.block == conveyor){
+                // Keep parallel ends pointing outwards, never into another outlet.
+                lane.output.rotation = horizontal ? (goal.x >= focusX ? 0 : 2) : (goal.y >= focusY ? 1 : 3);
+                if(!delivers(lane)) continue;
+            }
+            reserve(lane);
+            total.lanes.add(lane);
+            total.plans.addAll(lane.plans);
+            total.conveyors += lane.conveyors;
+            total.drills += lane.drills;
+            total.rate += lane.rate;
+            total.rawRate += lane.rawRate;
+            total.chess = lane.chess;
+            if(lane.route >= 0) total.route = Math.max(0, total.route) + lane.route;
+        }
+        total.lines = total.lanes.size;
+        return total.lines > 1 ? total : null;
+    }
+
+    private static void reserve(Layout lane){
+        for(BuildPlan p : lane.plans){
+            for(Tile t : p.tile().getLinkedTilesAs(p.block, tmpTiles)){
+                plannedTiles.add(t.pos());
+                for(Point2 dir : dirs){
+                    int pos = Point2.pack(t.x + dir.x, t.y + dir.y);
+                    if(p.block instanceof Drill || (p.block == bridge && !(p.config instanceof Point2))) noTransport.add(pos);
+                    else noDrills.add(pos);
+                }
+            }
+        }
+    }
+
+    private static Layout single(Drill d, Tile target){
+        drillCache.clear();
         Layout best = chess() ? buildChess(d, target) : null;
         int s = d.size, period = 2 * s + 1;
 
@@ -449,8 +538,12 @@ public class AutoDrillPlacer{
             }
         }
 
-        if(best != null && target != null && Core.settings.getBool("autodrill-route", true)) route(best, target);
-        if(best != null) summarize(best);
+        if(best != null && target != null && Core.settings.getBool("autodrill-route", true)){
+            best.target = target;
+            best.receiver = target.build;
+            route(best, target);
+            if(best.route >= 0 && !delivers(best)) best.route = -2;
+        }
         return best;
     }
 
@@ -616,7 +709,7 @@ public class AutoDrillPlacer{
                 plan = new BuildPlan(cx, cy, 0, bridge, new Point2(nx - cx, ny - cy));
                 l.bridgeLinks.add(Point2.pack(cx, cy), Point2.pack(nx, ny));
             }else{
-                plan = new BuildPlan(cx, cy, 0, bridge);
+                plan = new BuildPlan(cx, cy, 0, bridge, -1);
                 l.bridgeLinks.add(Point2.pack(cx, cy), -1);
                 l.end = plan;
             }
@@ -792,7 +885,7 @@ public class AutoDrillPlacer{
         if(kept.isEmpty()) return null;
 
         Layout l = new Layout();
-        l.end = new BuildPlan(rx, ry, 0, bridge);
+        l.end = new BuildPlan(rx, ry, 0, bridge, -1);
         l.plans.add(l.end);
         l.occupied.add(Point2.pack(rx, ry));
         l.bridgeLinks.add(Point2.pack(rx, ry), -1);
@@ -902,7 +995,7 @@ public class AutoDrillPlacer{
 
         int result = -1;
         Tile tile = world.tile(cx, cy);
-        if(tile != null && Build.validPlaceIgnoreUnits(d, player.team(), cx, cy, 0, true, true) && !tile.getLinkedTilesAs(d, tmpTiles).contains(t -> plannedTiles.contains(t.pos()))){
+        if(tile != null && Build.validPlaceIgnoreUnits(d, player.team(), cx, cy, 0, true, true) && !tile.getLinkedTilesAs(d, tmpTiles).contains(t -> plannedTiles.contains(t.pos()) || noDrills.contains(t.pos()))){
             oreCounts.clear();
             for(Tile o : tile.getLinkedTilesAs(d, tmpTiles)){
                 if(d.canMine(o)) oreCounts.increment(d.getDrop(o), 0, 1);
@@ -934,9 +1027,10 @@ public class AutoDrillPlacer{
         boolean bridges = useBridges();
         Block block = bridges ? bridge : conveyor;
         int hop = bridges ? bridge.range : 1;
-        Building into = target.build != null && !l.occupied.contains(target.pos()) ? target.build : null;
+        Building into = target.build;
         int sx = l.end.x, sy = l.end.y;
-        if(Math.abs(sx - target.x) + Math.abs(sy - target.y) > maxRouteDist){
+        if(Math.abs(sx - target.x) + Math.abs(sy - target.y) > maxRouteDist
+            || (into != null && (into.team != player.team() || (!into.block.hasItems && !into.block.acceptsItems)))){
             l.route = -2;
             return;
         }
@@ -955,7 +1049,8 @@ public class AutoDrillPlacer{
             for(Tile t : into.tile.getLinkedTiles(new Seq<>())){
                 for(Point2 d : dirs){
                     Tile n = world.tile(t.x + d.x, t.y + d.y);
-                    if(n != null && n.build != into && !l.occupied.contains(n.pos()) && fits(block, n.x, n.y)) goals.add(n.pos());
+                    if(n == null || n.build == into) continue;
+                    if(!l.occupied.contains(n.pos()) && fits(block, n.x, n.y)) goals.add(n.pos());
                 }
             }
         }else if(!l.occupied.contains(target.pos()) && fits(block, target.x, target.y)){
@@ -1012,7 +1107,9 @@ public class AutoDrillPlacer{
                 //назад нельзя: у моста первый прыжок назад упёрся бы в коллектор, который его кормит
                 if(st != startState && nd == (dir + 2) % 4) continue;
                 int dturn = nd == dir ? 0 : st == startState ? turnCost : turn;
-                for(int len = 1; len <= hop; len++){
+                // A belt feeds only an adjacent bridge. A bridge collector can link at full range.
+                int reach = st == startState && l.end.block != bridge ? 1 : hop;
+                for(int len = 1; len <= reach; len++){
                     int nx = cx + dirs[nd].x * len, ny = cy + dirs[nd].y * len;
                     if(!passable(l, block, pass, bx0, by0, w, h, nx, ny)) continue;
                     int ns = ((nx - bx0) + (ny - by0) * w) * 4 + nd;
@@ -1028,7 +1125,7 @@ public class AutoDrillPlacer{
                 if(!jumps) continue;
                 //вход моста на соседнем тайле, выход через 2..range тайлов; между ними - что угодно
                 int ax = cx + dirs[nd].x, ay = cy + dirs[nd].y;
-                if(!passable(l, block, pass, bx0, by0, w, h, ax, ay) || !bridgeInputOk(ax, ay)) continue;
+                if(!passable(l, block, pass, bx0, by0, w, h, ax, ay)) continue;
                 for(int len = 2; len <= bridge.range; len++){
                     int nx = ax + dirs[nd].x * len, ny = ay + dirs[nd].y * len;
                     if(!passable(l, block, pass, bx0, by0, w, h, nx, ny) || !bridgeOutputOk(nx, ny, nd, into)) continue;
@@ -1054,18 +1151,23 @@ public class AutoDrillPlacer{
 
         l.end.rotation = path.first() % 4;
         int insert = l.conveyors;
-        if(bridges){
+        if(bridges && (l.end.block == bridge || path.size > 1)){
+            if(l.end.block == bridge){
+                int first = path.first() / 4;
+                l.end.config = new Point2(first % w + bx0 - sx, first / w + by0 - sy);
+            }
             //каждый мост связан со следующим, последний сам выгружает в соседние здания
             for(int i = 0; i < path.size; i++){
                 int idx = path.get(i) / 4, px = idx % w + bx0, py = idx / w + by0;
                 int next = -1;
-                Point2 config = null;
+                Object config = -1;
                 if(i + 1 < path.size){
                     int nidx = path.get(i + 1) / 4, nx = nidx % w + bx0, ny = nidx / w + by0;
                     next = Point2.pack(nx, ny);
                     config = new Point2(nx - px, ny - py);
                 }
-                l.plans.insert(insert++, new BuildPlan(px, py, 0, bridge, config));
+                l.output = new BuildPlan(px, py, 0, bridge, config);
+                l.plans.insert(insert++, l.output);
                 l.bridgeLinks.add(Point2.pack(px, py), next);
             }
             l.route = path.size;
@@ -1083,7 +1185,8 @@ public class AutoDrillPlacer{
                 int d = path.get(i) % 4, ax = px - dirs[d].x * len, ay = py - dirs[d].y * len;
                 l.plans.insert(insert++, new BuildPlan(ax, ay, 0, bridge, new Point2(px - ax, py - ay)));
                 l.bridgeLinks.add(Point2.pack(ax, ay), Point2.pack(px, py));
-                l.plans.insert(insert++, new BuildPlan(px, py, 0, bridge));
+                l.output = new BuildPlan(px, py, 0, bridge, -1);
+                l.plans.insert(insert++, l.output);
                 l.bridgeLinks.add(Point2.pack(px, py), -1);
                 tiles += len + 1;
                 continue;
@@ -1104,7 +1207,8 @@ public class AutoDrillPlacer{
                     }
                 }
             }
-            l.plans.insert(insert++, new BuildPlan(px, py, r, conveyor));
+            l.output = new BuildPlan(px, py, r, conveyor);
+            l.plans.insert(insert++, l.output);
         }
         l.route = tiles;
     }
@@ -1120,12 +1224,13 @@ public class AutoDrillPlacer{
 
     /** Вход моста: в него не должен смотреть чужой конвейер - иначе подмешает свои предметы. */
     private static boolean bridgeInputOk(int x, int y){
-        Tile self = world.tile(x, y);
         for(Point2 d : dirs){
             Tile n = world.tile(x + d.x, y + d.y);
             if(n == null || n.build == null || !n.build.block.rotate || !n.build.block.acceptsItems) continue;
-            Building front = n.build.front();
-            if(front != null && front.tile == self) return false;
+            // front() returns the building, which doesn't exist yet at the planned entrance.
+            int reach = n.block().size / 2 + 1;
+            Point2 dir = Geometry.d4(n.build.rotation);
+            if(n.build.tileX() + dir.x * reach == x && n.build.tileY() + dir.y * reach == y) return false;
         }
         return true;
     }
@@ -1143,15 +1248,22 @@ public class AutoDrillPlacer{
 
     private static void collectPlanned(){
         plannedTiles.clear();
+        noDrills.clear();
+        noTransport.clear();
         if(player.unit() == null) return;
         for(BuildPlan plan : player.unit().plans){
             if(plan.breaking || plan.tile() == null) continue;
             for(Tile t : plan.tile().getLinkedTilesAs(plan.block, tmpTiles)) plannedTiles.add(t.pos());
+            if(plan.block instanceof Conveyor || plan.block instanceof Duct){
+                Point2 dir = Geometry.d4(plan.rotation);
+                noTransport.add(Point2.pack(plan.x + dir.x, plan.y + dir.y));
+            }
         }
     }
 
     private static boolean fits(Block block, int x, int y){
-        if(plannedTiles.contains(Point2.pack(x, y))) return false;
+        int pos = Point2.pack(x, y);
+        if(plannedTiles.contains(pos) || noTransport.contains(pos) || world.build(x, y) != null || !bridgeInputOk(x, y)) return false;
         return Build.validPlaceIgnoreUnits(block, player.team(), x, y, 0, true, true);
     }
 
@@ -1165,6 +1277,88 @@ public class AutoDrillPlacer{
 
     // ---------- установка ----------
 
+    /** Walk upstream from the outlet. A bridge without a link only receives through incoming links. */
+    private static boolean delivers(Layout l){
+        if(l.output == null || l.target.build != l.receiver) return false;
+        IntMap<BuildPlan> byPos = new IntMap<>();
+        IntMap<Seq<BuildPlan>> incoming = new IntMap<>();
+        for(BuildPlan p : l.plans){
+            for(Tile t : p.tile().getLinkedTilesAs(p.block, tmpTiles)){
+                if(byPos.put(t.pos(), p) != null) return false;
+            }
+            if(p.block == bridge && p.config instanceof Point2 offset){
+                int x = p.x + offset.x, y = p.y + offset.y;
+                if(!bridge.positionsValid(p.x, p.y, x, y)) return false;
+                incoming.get(Point2.pack(x, y), Seq::new).add(p);
+            }
+        }
+        BuildPlan out = l.output;
+        if(l.receiver == null){
+            if(out.tile() != l.target) return false;
+        }else{
+            boolean connected = false;
+            for(int i = 0; i < 4; i++){
+                if(world.build(out.x + dirs[i].x, out.y + dirs[i].y) != l.receiver) continue;
+                connected = out.block == bridge ? canDump(out, i, incoming) : out.rotation == i;
+            }
+            if(!connected) return false;
+        }
+        IntSet seen = new IntSet();
+        Seq<BuildPlan> queue = new Seq<>();
+        queue.add(out);
+        for(int i = 0; i < queue.size; i++){
+            BuildPlan p = queue.get(i);
+            if(!seen.add(p.tile().pos()) || p.block instanceof Drill) continue;
+            if(p.block == bridge){
+                Seq<BuildPlan> links = incoming.get(p.tile().pos());
+                if(links != null) queue.addAll(links);
+                if(!(p.config instanceof Point2)) continue;
+            }
+            int forward = p.config instanceof Point2 link ? Tile.relativeTo(0f, 0f, link.x, link.y) : p.rotation;
+            for(int side = 0; side < 4; side++){
+                if(side == forward) continue;
+                BuildPlan n = byPos.get(Point2.pack(p.x + dirs[side].x, p.y + dirs[side].y));
+                if(n == null) continue;
+                int toward = (side + 2) % 4;
+                if(n.block instanceof Drill || (n.block == bridge ? canDump(n, toward, incoming) : n.rotation == toward)) queue.add(n);
+            }
+        }
+        return seen.size == l.plans.size;
+    }
+
+    private static boolean canDump(BuildPlan source, int dir, IntMap<Seq<BuildPlan>> incoming){
+        if(source.config instanceof Point2) return false;
+        Seq<BuildPlan> links = incoming.get(source.tile().pos());
+        if(links == null) return false;
+        for(BuildPlan link : links){
+            if(Tile.relativeTo((float)source.x, source.y, link.x, link.y) == dir) return false;
+        }
+        return true;
+    }
+
+    /** The world or the player's queue may have changed since the preview. */
+    static boolean stillValid(Layout l){
+        collectPlanned();
+        return validLane(l);
+    }
+
+    private static boolean validLane(Layout l){
+        if(l.lanes != null){
+            for(Layout lane : l.lanes) if(!validLane(lane)) return false;
+            return true;
+        }
+        if(l.route == -2) return false;
+        if(l.route >= 0 && !delivers(l)) return false;
+        for(BuildPlan p : l.plans){
+            if(!p.placeable(player.team())) return false;
+            for(Tile t : p.tile().getLinkedTilesAs(p.block, tmpTiles)){
+                if(plannedTiles.contains(t.pos()) || t.build != null) return false;
+            }
+            if(!(p.block instanceof Drill) && (noTransport.contains(p.tile().pos()) || !bridgeInputOk(p.x, p.y))) return false;
+        }
+        return true;
+    }
+
     private static void place(){
         if(layout == null){
             ui.showInfoFade(Core.bundle.get("client.drill.failed"));
@@ -1174,7 +1368,12 @@ public class AutoDrillPlacer{
             ui.showInfoFade(Core.bundle.get("client.drill.nounit"));
             return;
         }
-        if(layout.route == -2) ui.showInfoFade(Core.bundle.get("client.drill.noroute"));
+        if(layout.route == -2 || !stillValid(layout)){
+            ui.showInfoFade(Core.bundle.get(layout.route == -2 ? "client.drill.unconnected" : "client.drill.changed"));
+            if(step == Step.confirm) back();
+            lastTarget = -1;
+            return;
+        }
         //Конфиг моста уже лежит в BuildPlan. Отдельной отправки на сервер нет.
         control.input.flushPlans(layout.plans);
         String route = layout.route > 0 ? Core.bundle.format("client.drill.routebit", layout.route) : "";
@@ -1249,7 +1448,8 @@ public class AutoDrillPlacer{
         String route = "";
         if(l.route == -2) route = Core.bundle.get("client.drill.stats.noroute");
         else if(l.route >= 0) route = Core.bundle.format("client.drill.stats.route", l.route, Core.bundle.get(useBridges() ? "client.drill.stats.routebridge" : "client.drill.stats.routebelt"));
-        return Core.bundle.format("client.drill.stats", l.drills, Strings.autoFixed(l.rate, 2), raw, Strings.autoFixed(transportSpeed(), 1), transport, route);
+        String outputs = maxLines() > 1 ? Core.bundle.format("client.drill.outputs", l.lines) : "";
+        return Core.bundle.format("client.drill.stats", l.drills, Strings.autoFixed(l.rate, 2), raw, Strings.autoFixed(transportSpeed() * l.lines, 1), transport, route + outputs);
     }
 
     private static void rebuildPanel(){
@@ -1347,22 +1547,36 @@ public class AutoDrillPlacer{
         if(settingsDialog == null){
             settingsDialog = new BaseDialog(Core.bundle.get("client.drill.settings.title"));
             settingsDialog.addCloseButton();
-            settingsDialog.cont.table(t -> {
-                t.defaults().left().pad(4);
+            settingsDialog.cont.pane(t -> {
+                t.defaults().left().pad(4).width(Math.min(490f, Core.graphics.getWidth() / Scl.scl(1f) - 48f));
                 slider(t, "autodrill-minore", 50, 0, 100, 5, v -> Core.bundle.format("client.drill.minore", v));
                 slider(t, "autodrill-compact", 80, 0, 100, 10, v -> Core.bundle.format("client.drill.compact", v));
-                t.check(Core.bundle.get("client.drill.cap"), Core.settings.getBool("autodrill-cap", true), b -> Core.settings.put("autodrill-cap", b)).row();
-                slider(t, "autodrill-cappct", 100, 50, 300, 10, v -> Core.bundle.format("client.drill.cappct", v));
-                t.check(Core.bundle.get("client.drill.route"), Core.settings.getBool("autodrill-route", true), b -> Core.settings.put("autodrill-route", b)).row();
-                t.check(Core.bundle.get("client.drill.confirm"), Core.settings.getBool("autodrill-confirm", true), b -> Core.settings.put("autodrill-confirm", b)).row();
-                t.add(Core.bundle.get("client.drill.key")).row();
-            });
+                var limit = option(t, "cap", true);
+                slider(t, "autodrill-cappct", 100, 50, 300, 10, v -> Core.bundle.format("client.drill.cappct", v))
+                    .update(s -> s.setDisabled(!limit.isChecked()));
+                var route = option(t, "route", true);
+                var multi = option(t, "multi", false);
+                multi.update(() -> multi.setDisabled(!route.isChecked()));
+                slider(t, "autodrill-lines", 2, 2, 4, 1, v -> Core.bundle.format("client.drill.lines", v))
+                    .update(s -> s.setDisabled(!route.isChecked() || !multi.isChecked()));
+                t.add("@client.drill.multi.tip").color(Color.lightGray).wrap().row();
+                option(t, "confirm", true);
+                t.add("@client.drill.key").wrap().row();
+            }).scrollX(false);
             settingsDialog.hidden(AutoDrillPlacer::recompute);
         }
         settingsDialog.show();
     }
 
-    private static void slider(Table t, String key, int def, int min, int max, int step, arc.func.Func<Integer, String> text){
+    private static CheckBox option(Table t, String name, boolean def){
+        String key = "autodrill-" + name;
+        var check = t.check("@client.drill." + name, Core.settings.getBool(key, def), b -> Core.settings.put(key, b)).wrapLabel(true).get();
+        check.left();
+        t.row();
+        return check;
+    }
+
+    private static Cell<Slider> slider(Table t, String key, int def, int min, int max, int step, arc.func.Func<Integer, String> text){
         Label label = new Label("");
         Slider slider = new Slider(min, max, step, false);
         slider.setValue(Core.settings.getInt(key, def));
@@ -1371,8 +1585,10 @@ public class AutoDrillPlacer{
             label.setText(text.get((int)slider.getValue()));
         });
         slider.change();
-        t.add(label).row();
-        t.add(slider).width(320f).row();
+        t.add(label).wrap().row();
+        var cell = t.add(slider);
+        t.row();
+        return cell;
     }
 
     /** Прозрачный слой на весь экран: забирает клики по карте, сверху панель режима. */

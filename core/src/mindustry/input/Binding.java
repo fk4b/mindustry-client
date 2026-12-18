@@ -187,6 +187,7 @@ public class Binding{
     runJS = KeyBind.add("run_js", KeyCode.u),
     /** Vein drill placer. F10, because H already selects every unit factory. */
     auto_drill = KeyBind.add("auto_drill", KeyCode.f10),
+    nextConveyorRoute = KeyBind.add("next_conveyor_route", KeyCode.r),
     /** Squad front line: draw it, units hold it. Unbound by default - all free F-keys are taken. */
     squad_front = KeyBind.add("squad_front", KeyCode.unset),
     /** Pick squad 1-3. Unbound by default: the number row selects block categories. */

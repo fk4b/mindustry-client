@@ -1,3 +1,5 @@
+package test;
+
 import arc.util.*;
 import mindustry.*;
 import mindustry.gen.*;
@@ -12,13 +14,11 @@ import static org.junit.jupiter.api.Assertions.*;
 //- it is one of the top JS mods, based on stars
 //- it contains both JS and JSON, which can be used to test compatibility of the two
 //- it can be used server-side (unlike FactoryDustry, which is a client-side texture pack that cannot be tested here)
+@Disabled("Mod compatibility test has been inactive since build 136")
 public class ModTestHAI extends GenericModTest{
 
     @Test
     public void begin(){
-        //TODO broken as of 136+
-        if(true) return;
-
         grabMod("https://github.com/Eschatologue/Heavy-Armaments-Industries/archive/d996e92dcf9a30a6acb7b3bfdfb6522dddc3804c.zip");
         checkExistence("heavy-armaments");
 

@@ -13,6 +13,9 @@ import kotlin.math.*
 
 /** A way of representing a path */
 abstract class Path {
+    // Completion handlers belong to this path, especially when AFK switches tasks.
+    private val listeners = Seq<Runnable>()
+
     companion object {
         @JvmField val waypoint = PositionWaypoint() // Use this for paths that require one point, dont allocate more than we need to
         @JvmField val v1 = Vec2() // Temporary vectors
@@ -21,7 +24,6 @@ abstract class Path {
         private val filter = Seq<PositionWaypoint>()
         private var job: CompletableFuture<Array<PositionWaypoint>> = CompletableFuture.completedFuture(emptyArray())
         private val targetPos = Vec2(-1F, -1F)
-        val listeners = Seq<Runnable>()
         @JvmField var repeat = false
 
         init {

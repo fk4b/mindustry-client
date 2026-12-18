@@ -115,6 +115,7 @@ public abstract class InputHandler implements InputProcessor, GestureListener{
     public Seq<BuildPlan> linePlans = new Seq<>();
     public Seq<BuildPlan> selectPlans = new Seq<>(BuildPlan.class);
     public Queue<BuildPlan> lastPlans = new Queue<>();
+    private final BuildHistory buildHistory = new BuildHistory();
     public @Nullable Unit lastUnit;
     public @Nullable Unit spectating;
 
@@ -180,7 +181,10 @@ public abstract class InputHandler implements InputProcessor, GestureListener{
             }
         });
 
-        Events.on(WorldLoadEvent.class, e -> initQuadtrees());
+        Events.on(WorldLoadEvent.class, e -> {
+            clearBuildHistory();
+            initQuadtrees();
+        });
 
         Events.on(ResetEvent.class, e -> reset());
     }
@@ -1014,6 +1018,7 @@ public abstract class InputHandler implements InputProcessor, GestureListener{
     }
 
     public void reset(){
+        clearBuildHistory();
         logicCutscene = false;
         logicHideHud = false;
         commandBuildings.clear();
@@ -1947,21 +1952,53 @@ public abstract class InputHandler implements InputProcessor, GestureListener{
             other -> !other.breaking && other.x == x && other.y == y && other.block == bridge);
     }
 
+    private static boolean linksTo(BuildPlan from, BuildPlan to){
+        return from.block == to.block && !from.breaking && from.config instanceof Point2 link
+            && from.x + link.x == to.x && from.y + link.y == to.y;
+    }
+
+    private boolean crossesQueuedBridge(BuildPlan queued, ItemBridge bridge, boolean horizontal){
+        if(queued.config instanceof Point2 link && (horizontal ? link.y != 0 : link.x != 0)) return true;
+        // A receiving endpoint may have no outgoing link. Look along the crossing axis for its sender.
+        int dx = horizontal ? 0 : bridge.range, dy = horizontal ? bridge.range : 0;
+        return playerPlanTree.find((queued.x - dx) * tilesize, (queued.y - dy) * tilesize,
+            2 * dx * tilesize + 1, 2 * dy * tilesize + 1,
+            source -> (horizontal ? source.y != queued.y : source.x != queued.x) && linksTo(source, queued)) != null;
+    }
+
+    /** A reversed hop must clear the old sender's link. Leave unrelated onward connections intact. */
+    private void prepareBridgeEnd(){
+        if(linePlans.size < 2 || !(block instanceof ItemBridge bridge)) return;
+        BuildPlan end = linePlans.peek(), prev = linePlans.get(linePlans.size - 2);
+        if(!linksTo(prev, end)) return;
+        BuildPlan queued = queuedBridgeAt(end.x, end.y, bridge);
+        if(queued != null){
+            end.config = linksTo(queued, prev) ? -1 : null;
+        }else if(end.build() instanceof ItemBridge.ItemBridgeBuild built && built.block == bridge){
+            end.config = built.link == Point2.pack(prev.x, prev.y) ? -1 : null;
+        }
+    }
+
     /** A second drag can start on the last bridge of a line still in the build queue. */
-    private boolean extendQueuedBridge(BuildPlan plan){
-        if(!(plan.block instanceof ItemBridge bridge) || !(plan.config instanceof Point2 offset)
-            || (offset.x == 0 && offset.y == 0) || !bridge.positionsValid(0, 0, offset.x, offset.y)) return false;
+    private boolean extendQueuedBridge(BuildPlan plan, Seq<BuildPlan> plans, BuildHistory.Recording history){
+        if(!(plan.block instanceof ItemBridge bridge) || plan.config == null) return false;
 
         BuildPlan queued = queuedBridgeAt(plan.x, plan.y, bridge);
         if(queued == null) return false;
+        if(plan.config instanceof Point2 offset){
+            if((offset.x == 0 && offset.y == 0) || !bridge.positionsValid(0, 0, offset.x, offset.y)) return false;
+        }else if(!Integer.valueOf(-1).equals(plan.config) || !plans.contains(p -> linksTo(queued, p) && linksTo(p, plan))){
+            return false;
+        }
 
         // Keep the original queue position and construction progress.
-        queued.config = offset;
+        if(history != null) history.relink(queued, plan.config);
+        queued.config = plan.config;
         return true;
     }
 
     /** Reconfigure an already-built block from a plan. True = plan consumed. */
-    private boolean queueExistingPlanConfig(BuildPlan plan){
+    private boolean queueExistingPlanConfig(BuildPlan plan, Cons<ConfigRequest> enqueue){
         if(plan == null || plan.block == null || plan.config == null) return false;
         Tile tile = world.tiles.get(plan.x, plan.y);
         if(tile == null) return false;
@@ -1969,7 +2006,7 @@ public abstract class InputHandler implements InputProcessor, GestureListener{
         if(build == null || build instanceof ConstructBuild) return false;
         if(tile.block() != plan.block || build.tileX() != plan.x || build.tileY() != plan.y) return false;
         if(!existingPlanConfigMatches(build, plan.config)){
-            configs.add(new ConfigRequest(build, plan.config));
+            enqueue.get(new ConfigRequest(build, plan.config));
         }
         return true;
     }
@@ -1989,7 +2026,7 @@ public abstract class InputHandler implements InputProcessor, GestureListener{
 
     protected void flushSelectPlans(Seq<BuildPlan> plans){
         for(BuildPlan plan : plans){
-            if(queueExistingPlanConfig(plan)) continue;
+            if(queueExistingPlanConfig(plan, configs::add)) continue;
             if(plan.block != null && validPlace(plan.x, plan.y, plan.block, plan.rotation, null, true)){
                 BuildPlan other = getPlan(plan.x, plan.y, plan.block.size, null);
                 if(other == null){
@@ -2020,6 +2057,9 @@ public abstract class InputHandler implements InputProcessor, GestureListener{
 
     /** @param cleanup break what stands under a blocked plan and queue the plan once its footprint is free */
     public void flushPlans(Seq<BuildPlan> plans, boolean freeze, boolean force, boolean removeFrozen, boolean cleanup){
+        if(plans.isEmpty()) return;
+        var history = buildHistory.start();
+        Cons<ConfigRequest> enqueue = history == null ? configs::add : history::enqueue;
         var configLogic = Core.settings.getBool("processorconfigs");
         var temp = new BuildPlan[plans.size + plans.count(plan -> plan.block == Blocks.waterExtractor) * 3]; // Cursed but works good enough for me
         var added = 0;
@@ -2034,7 +2074,8 @@ public abstract class InputHandler implements InputProcessor, GestureListener{
         for(BuildPlan plan : plans){
             if (plan.block == null) continue;
             // Bridges and deferred conveyors of a confirmed plastanium line. Not while the plans are only frozen.
-            if(!freeze && PlastaniumCrossings.flushed(plan)) continue;
+            if(!freeze && PlastaniumCrossings.flushed(plan, enqueue)) continue;
+            if(!freeze && history != null && plan.breaking && plan.config instanceof BuildPlan later) history.deferred(later);
 
             if (removeFrozen) {
                 plan.bounds(Tmp.r1);
@@ -2053,7 +2094,7 @@ public abstract class InputHandler implements InputProcessor, GestureListener{
             }
 
             // Already-built same block: apply config on confirm, never while dragging the line.
-            if(queueExistingPlanConfig(plan) || (!freeze && extendQueuedBridge(plan))){
+            if(!freeze && (queueExistingPlanConfig(plan, enqueue) || extendQueuedBridge(plan, plans, history))){
                 continue;
             }
 
@@ -2093,7 +2134,7 @@ public abstract class InputHandler implements InputProcessor, GestureListener{
             if(cleanup && !valid){
                 BuildPlan copy = plan.copy();
                 if(configLogic && copy.block instanceof LogicBlock && copy.config != null) copy.configLocal = net.client();
-                CustomBuildLogic.placeAfterCleanup(copy, toBreak);
+                if(CustomBuildLogic.placeAfterCleanup(copy, toBreak) && history != null) history.deferred(copy);
                 continue;
             }
             if(freeze || (force && world.tile(plan.x, plan.y) != null) || valid){
@@ -2117,7 +2158,7 @@ public abstract class InputHandler implements InputProcessor, GestureListener{
                 if (!freeze && aligned && !constructing && built) { // If block already exists and is not being constructed
                     var existingConfig = existingBuild.config();
                     boolean configEqual = (plan.config instanceof Array[] pa && existingConfig instanceof Array[] ea && Arrays.deepEquals(pa, ea)) || Objects.equals(plan.config, existingConfig);
-                    if (!configEqual) configs.add(new ConfigRequest(existing.build, plan.config));
+                    if (!configEqual) enqueue.get(new ConfigRequest(existing.build, plan.config));
                     continue; // Already built, no need to check to remove incorrect blocks
                 }
 
@@ -2134,9 +2175,28 @@ public abstract class InputHandler implements InputProcessor, GestureListener{
         for (int i = 0; i < added; i++) {
             var plan = temp[i];
             if (freeze) frozenPlans.add(plan);
-            else player.unit().addBuild(plan);
-            playerPlanTree.insert(plan);
+            else{
+                player.unit().addBuild(plan);
+                // Local builders index their own plans. Headless builders have no Control.
+                if(!player.unit().isLocal()) playerPlanTree.insert(plan);
+            }
         }
+        buildHistory.finish(history);
+    }
+
+    public void clearBuildHistory(){
+        buildHistory.clear();
+    }
+
+    public int undoBuildPlacement(){
+        int count = buildHistory.undo();
+        if(count > 0){
+            lastPlans.clear();
+            playerPlanTree.clear();
+            player.unit().plans.each(playerPlanTree::insert);
+            player.unit().plans.each(lastPlans::addLast);
+        }
+        return count;
     }
 
     protected void drawOverPlan(BuildPlan plan){
@@ -2362,7 +2422,27 @@ public abstract class InputHandler implements InputProcessor, GestureListener{
         }
     }
 
+    private final ConveyorRoutes conveyorRoutes = new ConveyorRoutes();
+
+    public void resetConveyorRoute(){
+        conveyorRoutes.reset();
+    }
+
+    public boolean nextConveyorRoute(){
+        return conveyorRoutes.next();
+    }
+
+    /** One-based for the HUD. Zero when no route is being selected. */
+    public int conveyorRouteIndex(){
+        return conveyorRoutes.index();
+    }
+
+    public int conveyorRouteCount(){
+        return conveyorRoutes.count();
+    }
+
     protected void updateLine(int x1, int y1, int x2, int y2){
+        conveyorRoutes.clear();
         linePlans.clear();
         Block old = block;
         boolean fooAlt = Core.settings.getBool("fooplacementalt", false);
@@ -2417,6 +2497,7 @@ public abstract class InputHandler implements InputProcessor, GestureListener{
             });
 
             block.handlePlacementLine(linePlans);
+            prepareBridgeEnd();
         }
         block = old;
     }
@@ -2499,8 +2580,9 @@ public abstract class InputHandler implements InputProcessor, GestureListener{
             linePlans.add(plan);
         }
 
-        // DirectionBridge / others: still run handlePlacementLine when not shift-weaving sparse list
-        if(!(block instanceof ItemBridge) && linePlans.size > 0){
+        if(block instanceof ItemBridge){
+            prepareBridgeEnd();
+        }else if(linePlans.size > 0){
             block.handlePlacementLine(linePlans);
         }
     }
@@ -3084,28 +3166,22 @@ public abstract class InputHandler implements InputProcessor, GestureListener{
             diagonal = !diagonal;
         }
 
-        int endRotation = -1;
-        var start = world.build(startX, startY);
-        var end = world.build(endX, endY);
         if(diagonal && (block == null || block.allowDiagonal)){
+            var start = world.build(startX, startY);
+            var end = world.build(endX, endY);
             if(block != null && start instanceof ChainedBuilding && end instanceof ChainedBuilding
             && block.canReplace(end.block) && block.canReplace(start.block)){
-                points = Placement.upgradeLine(startX, startY, endX, endY);
+                points = Placement.upgradeLine(block, startX, startY, endX, endY);
             }else{
                 points = Placement.pathfindLine(block, startX, startY, endX, endY);
+            }
+            if(!mobile && Placement.isConveyorLine(block) && Core.settings.getBool("smartconveyorroutes", false)){
+                conveyorRoutes.choose(block, startX, startY, endX, endY);
             }
         }else if(block != null && block.allowRectanglePlacement){
             points = Placement.normalizeRectangle(startX, startY, endX, endY, block.size);
         }else{
             points = Placement.normalizeLine(startX, startY, endX, endY);
-        }
-        if(points.size > 1 && end instanceof ChainedBuilding){
-            Point2 secondToLast = points.get(points.size - 2);
-            int incoming = Tile.relativeTo((float)secondToLast.x, secondToLast.y, endX, endY);
-            if(!(world.build(secondToLast.x, secondToLast.y) instanceof ChainedBuilding)
-                && !Placement.reversesConveyor(block, end, incoming)){
-                endRotation = end.rotation;
-            }
         }
 
         if(block instanceof ItemBridge bridge && !Core.input.shift() && points.size > 2 && playerPlanTree.totalObjects > 0){
@@ -3114,7 +3190,7 @@ public abstract class InputHandler implements InputProcessor, GestureListener{
             for(int i = points.size - 2; i > 0; i--){
                 Point2 p = points.get(i);
                 BuildPlan queued = queuedBridgeAt(p.x, p.y, bridge);
-                if(queued != null && queued.config instanceof Point2 link && (horizontal ? link.y != 0 : link.x != 0)){
+                if(queued != null && crossesQueuedBridge(queued, bridge, horizontal)){
                     points.remove(i);
                 }
             }
@@ -3122,6 +3198,20 @@ public abstract class InputHandler implements InputProcessor, GestureListener{
 
         if(block != null){
             block.changePlacementPath(points, rotation, diagonal);
+        }
+
+        // A straight drag can snap away from the raw cursor. Only inherit a connection at the actual endpoint.
+        int endRotation = -1;
+        if(points.size > 1){
+            Point2 last = points.peek(), prev = points.get(points.size - 2);
+            var end = world.build(last.x, last.y);
+            if(end instanceof ChainedBuilding && !(world.build(prev.x, prev.y) instanceof ChainedBuilding)
+                && !Placement.reversesConveyor(block, end, Tile.relativeTo((float)prev.x, prev.y, last.x, last.y))){
+                endRotation = end.rotation;
+            }else if(conveyorRouteCount() > 0 && (startX == endX || startY == endY)){
+                // After a sidestep on an axial drag, continue in the original direction.
+                endRotation = Tile.relativeTo((float)startX, startY, endX, endY);
+            }
         }
 
         float angle = Angles.angle(startX, startY, endX, endY);

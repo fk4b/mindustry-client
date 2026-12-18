@@ -1,6 +1,7 @@
 package mindustry.client.utils;
 
 import arc.*;
+import arc.func.Cons;
 import arc.math.geom.*;
 import arc.struct.*;
 import arc.util.*;
@@ -55,12 +56,33 @@ public class PlastaniumCrossings{
 
     static{
         Events.run(Trigger.update, PlastaniumCrossings::updatePending);
-        Events.on(WorldLoadEvent.class, e -> {
-            pending.clear();
-            pendingSince.clear();
-            noAutoLink.clear();
-            pendingLinks.clear();
+        Events.on(WorldLoadEvent.class, e -> cancelPending());
+    }
+
+    public static void cancelPending(){
+        pending.clear();
+        pendingSince.clear();
+        noAutoLink.clear();
+        pendingLinks.clear();
+    }
+
+    /** Drop delayed work belonging to an undone placement, leaving other crossings alone. */
+    public static int cancelPending(ObjectSet<BuildPlan> cancelled, IntSet removed){
+        int size = pending.size;
+        pending.removeAll(p -> {
+            if(!cancelled.contains(p)) return false;
+            pendingSince.remove(p, 0f);
+            return true;
         });
+        pendingLinks.removeAll(link -> {
+            for(int i = link.targets.size - 1; i >= 0; i--){
+                if(removed.contains(link.targets.get(i))) link.targets.removeIndex(i);
+            }
+            return removed.contains(link.pos) || link.targets.isEmpty();
+        });
+        var it = removed.iterator();
+        while(it.hasNext) noAutoLink.remove(it.next());
+        return size - pending.size;
     }
 
     public static boolean enabled(){
@@ -519,14 +541,14 @@ public class PlastaniumCrossings{
      * Called by {@link mindustry.input.InputHandler#flushPlans} for every plan of a confirmed line.
      * @return true if this plan only relinked an already built block and must not be placed again
      */
-    public static boolean flushed(BuildPlan plan){
+    public static boolean flushed(BuildPlan plan, Cons<ConfigRequest> enqueue){
         boolean consumed = false;
         if(generated.contains(p -> p == plan)){
             Tile tile = plan.tile();
             if(tile != null && tile.build != null && tile.block() == plan.block){
                 // an already built bridge can't be placed again, so it is relinked directly
                 if(plan.config != null){
-                    ClientVars.configs.add(new ConfigRequest(tile.build, plan.config));
+                    enqueue.get(new ConfigRequest(tile.build, plan.config));
                     consumed = true;
                 }
             }else{
@@ -542,7 +564,11 @@ public class PlastaniumCrossings{
             }
         }
         if(!plan.breaking || !(plan.config instanceof BuildPlan later)) return consumed;
-        pending.remove(p -> p.x == later.x && p.y == later.y);
+        BuildPlan previous = pending.find(p -> p.x == later.x && p.y == later.y);
+        if(previous != null){
+            pending.remove(previous);
+            pendingSince.remove(previous, 0f);
+        }
         pending.add(later);
         pendingSince.put(later, Time.time);
         return consumed;

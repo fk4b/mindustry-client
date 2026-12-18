@@ -1,3 +1,5 @@
+package test;
+
 import mindustry.*;
 import mindustry.world.*;
 import mindustry.world.meta.*;
@@ -12,13 +14,11 @@ import static org.junit.jupiter.api.Assertions.*;
 //- it uses a variety of mindustry classes
 //- it is popular enough to cause significant amounts of crashes when something breaks
 //- I have some familiarity with its codebase
+@Disabled("Mod compatibility test has been inactive since build 136")
 public class ModTestBM extends GenericModTest{
 
     @Test
     public void begin(){
-        //TODO broken as of 136+
-        if(true) return;
-
         grabMod("https://github.com/sk7725/BetaMindy/releases/download/v0.955/BetaMindy.jar");
 
         checkExistence("betamindy");

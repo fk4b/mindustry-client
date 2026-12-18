@@ -25,6 +25,7 @@ import mindustry.client.communication.*;
 import mindustry.client.navigation.*;
 import mindustry.client.navigation.waypoints.*;
 import mindustry.client.fallen.HistoryRenderer;
+import mindustry.client.morj.WatchWindows;
 import mindustry.client.ui.*;
 import mindustry.client.utils.*;
 import mindustry.core.*;
@@ -83,6 +84,7 @@ public class DesktopInput extends InputHandler{
 
     private float buildPlanMouseOffsetX, buildPlanMouseOffsetY;
     private boolean changedCursor, pressedCommandRect;
+    private boolean undoPressed;
 
 
     // Client Vars
@@ -95,6 +97,7 @@ public class DesktopInput extends InputHandler{
     @Override
     public void reset(){
         super.reset();
+        resetConveyorRoute();
         shouldShoot = false;
         deleting = false;
     }
@@ -111,6 +114,10 @@ public class DesktopInput extends InputHandler{
                 b.defaults().left();
                 b.label(() -> {
                     str.setLength(0);
+                    if(mode == placing && conveyorRouteCount() > 1){
+                        str.append("\n").append(bundle.format("client.routes.hint", conveyorRouteIndex(),
+                            conveyorRouteCount(), Binding.nextConveyorRoute.value.key.getName()));
+                    }
                     if(Core.settings.getBool("hints")) {
                         if (isFreezeQueueing) {
                             str.append("\n").append(bundle.format("client.freezequeueing", Binding.pauseBuilding.value.key.toString()));
@@ -370,6 +377,14 @@ public class DesktopInput extends InputHandler{
         }
 
         boolean locked = locked();
+        undoPressed = state.isGame() && !locked && !player.dead() && !scene.hasDialog() && !scene.hasKeyboard()
+            && !ui.chatfrag.shown() && !ui.consolefrag.shown() && !commandMode
+            && settings.getBool("buildhistory", true) && input.keyTap(Binding.undo);
+        if(undoPressed){
+            int cancelled = undoBuildPlacement();
+            new Toast(1f).add(cancelled == 0 ? bundle.get("client.buildhistory.empty") :
+                bundle.format("client.buildhistory.undone", cancelled));
+        }
         boolean panCam = false;
         float camSpeed = (!Core.input.keyDown(Binding.boost) ? panSpeed : panBoostSpeed) * Time.delta;
         boolean detached = settings.getBool("detach-camera", false);
@@ -440,16 +455,16 @@ public class DesktopInput extends InputHandler{
                 }
 
                 boolean schematicFlip = selectPlans.any() && input.keyTap(Binding.schematicFlipX);
-                if(input.keyTap(Binding.viewChatPosition) && !schematicFlip) {
+                if(!undoPressed && input.keyTap(Binding.viewChatPosition) && !schematicFlip) {
                     if (Time.timeSinceMillis(lastShiftZ) < 400) Navigation.navigateTo(lastSentPos.cpy().scl(tilesize));
                     else Spectate.INSTANCE.spectate(lastSentPos.cpy().scl(tilesize));
-                } else if(input.keyTap(Binding.viewWarnPosition)) {
+                } else if(!undoPressed && input.keyTap(Binding.viewWarnPosition)) {
                     if (Time.timeSinceMillis(lastShiftZ) < 400) Navigation.navigateTo(lastWarnPos.cpy().scl(tilesize));
                     else Spectate.INSTANCE.spectate(lastWarnPos.cpy().scl(tilesize)); // reusing lastShiftZ should be fine since its a small interval welp
-                } else if(input.keyTap(Binding.navigateToCursor) && (!schematicFlip || Core.input.shift())){ //this is bad UX design to move bindings around based on state, too late to change it
+                } else if(!undoPressed && input.keyTap(Binding.navigateToCursor) && (!schematicFlip || Core.input.shift())){
                     Navigation.navigateTo(input.mouseWorld(), Core.input.alt()); // Z to nav to cursor
                 }
-                if(input.keyTap(Binding.navigateToCursor) && selectPlans.isEmpty()){
+                if(!undoPressed && input.keyTap(Binding.navigateToCursor) && selectPlans.isEmpty()){
                     lastShiftZ = Time.millis();
 
                     if(Time.timeSinceMillis(lastVirusWarnTime) < 3000 && lastVirusWarning != null && world.tile(lastVirusWarning.pos()).build == lastVirusWarning){ // Logic virus
@@ -801,14 +816,14 @@ public class DesktopInput extends InputHandler{
             return;
         }
 
-        if(input.keyTap(Binding.resetCamera) && scene.getKeyboardFocus() == null && (cursor == null || cursor.build == null || !(cursor.build.block.rotate && cursor.build.block.quickRotate && cursor.build.interactable(player.team()))) && !input.alt()){
+        if(input.keyTap(Binding.resetCamera) && !(mode == placing && conveyorRouteCount() > 0 && input.keyTap(Binding.nextConveyorRoute)) && !WatchWindows.ownsScroll() && scene.getKeyboardFocus() == null && (cursor == null || cursor.build == null || !(cursor.build.block.rotate && cursor.build.block.quickRotate && cursor.build.interactable(player.team()))) && !input.alt()){
             panning = false;
             Spectate.INSTANCE.setPos(null); // FINISHME: Vanilla has a spectate feature now
             if(ui.listfrag.shown()) ui.listfrag.rebuild();
         }
 
         //zoom camera
-        if((!Core.scene.hasScroll() || Core.input.keyDown(Binding.diagonalPlacement)) && !ui.chatfrag.shown() && !ui.consolefrag.shown() && Math.abs(Core.input.axisTap(Binding.zoom)) > 0
+        if(!WatchWindows.ownsScroll() && (!Core.scene.hasScroll() || Core.input.keyDown(Binding.diagonalPlacement)) && !ui.chatfrag.shown() && !ui.consolefrag.shown() && Math.abs(Core.input.axisTap(Binding.zoom)) > 0
             && !Core.input.keyDown(Binding.rotatePlaced) && (Core.input.keyDown(Binding.diagonalPlacement) ||
                 !Binding.zoom.value.equals(Binding.rotate.value) || ((!player.isBuilder() || !isPlacing() || !block.rotate) && selectPlans.isEmpty()))){
             renderer.scaleCamera(Core.input.axisTap(Binding.zoom));
@@ -965,6 +980,8 @@ public class DesktopInput extends InputHandler{
             frozenPlans.clear();
         }else if(Core.input.keyTap(Binding.clearBuilding)){
             mindustry.client.fallen.CustomBuildLogic.cancelPending();
+            PlastaniumCrossings.cancelPending();
+            lastPlans.clear();
             if(!player.dead() && player.unit().plans.isEmpty()){
                 lastSchematic = null;
                 selectPlans.clear();
@@ -1005,7 +1022,7 @@ public class DesktopInput extends InputHandler{
         }
 
         if(!selectPlans.isEmpty()){
-            if(Core.input.keyTap(Binding.schematicFlipX) && !(input.shift() && input.keyTap(Binding.navigateToCursor))){ // Don't rotate when shift is held, if shift is held navigate instead.
+            if(!undoPressed && Core.input.keyTap(Binding.schematicFlipX) && !(input.shift() && input.keyTap(Binding.navigateToCursor))){ // Don't rotate when shift is held, if shift is held navigate instead.
                 flipPlans(selectPlans, true);
             }
 
@@ -1047,6 +1064,10 @@ public class DesktopInput extends InputHandler{
             lastLineX = cursorX;
             lastLineY = cursorY;
         }
+        if(isPlacing() && mode == placing && !scene.hasKeyboard() && input.keyTap(Binding.nextConveyorRoute)
+            && nextConveyorRoute()){
+            updateLine(selectX, selectY);
+        }
 
         if(Core.input.keyRelease(Binding.select) && !Core.scene.hasMouse()){
             BuildPlan plan = getPlan(cursorX, cursorY);
@@ -1080,6 +1101,7 @@ public class DesktopInput extends InputHandler{
                 lastLineX = cursorX;
                 lastLineY = cursorY;
                 mode = placing;
+                resetConveyorRoute();
                 updateLine(selectX, selectY);
             }else if(plan != null && !plan.breaking && mode == none && !plan.initialized && plan.progress <= 0f){
                 splan = plan;
@@ -1133,7 +1155,7 @@ public class DesktopInput extends InputHandler{
         }
 
         if(mode == placing && block != null){
-            if(!overrideLineRotation && !Core.input.keyDown(Binding.diagonalPlacement) && (selectX != cursorX || selectY != cursorY) && ((int)Core.input.axisTap(Binding.rotate) != 0)){
+            if(!WatchWindows.ownsScroll() && !overrideLineRotation && !Core.input.keyDown(Binding.diagonalPlacement) && (selectX != cursorX || selectY != cursorY) && ((int)Core.input.axisTap(Binding.rotate) != 0)){
                 rotation = ((int)((Angles.angle(selectX, selectY, cursorX, cursorY) + 45) / 90f)) % 4;
                 overrideLineRotation = true;
             }
@@ -1215,7 +1237,7 @@ public class DesktopInput extends InputHandler{
             selectScale = 0f;
         }
 
-        if(!Core.input.keyDown(Binding.diagonalPlacement) && Math.abs((int)Core.input.axisTap(Binding.rotate)) > 0){
+        if(!WatchWindows.ownsScroll() && !Core.input.keyDown(Binding.diagonalPlacement) && Math.abs((int)Core.input.axisTap(Binding.rotate)) > 0){
             rotation = Mathf.mod(rotation + (int)Core.input.axisTap(Binding.rotate), 4);
 
             if(splan != null){
@@ -1279,7 +1301,7 @@ public class DesktopInput extends InputHandler{
                 cursorType = ui.unloadCursor;
             }
 
-            if(!ui.chatfrag.shown() && cursor.build != null && cursor.interactable(player.team()) && !isPlacing() && Math.abs(Core.input.axisTap(Binding.rotate)) > 0 && Core.input.keyDown(Binding.rotatePlaced) && cursor.block().rotate && cursor.block().quickRotate){
+            if(!WatchWindows.ownsScroll() && !ui.chatfrag.shown() && cursor.build != null && cursor.interactable(player.team()) && !isPlacing() && Math.abs(Core.input.axisTap(Binding.rotate)) > 0 && Core.input.keyDown(Binding.rotatePlaced) && cursor.block().rotate && cursor.block().quickRotate){
                 Call.rotateBlock(player, cursor.build, Core.input.axisTap(Binding.rotate) > 0);
             }
         }

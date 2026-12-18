@@ -84,7 +84,9 @@ public class PanelFragment extends Table{
     private final IntMap<EffState> effStorage = new IntMap<>();
 
 
-    private boolean eneblemining = false;
+    private boolean miningEnabled;
+    private final AfkController afk = new AfkController();
+    private final Interval afkTimer = new Interval();
     /** When true, keep trying to start mining after join until unit+core are ready. */
     private boolean pendingAutoMine = false;
     private int efficiencyWindow;
@@ -95,7 +97,6 @@ public class PanelFragment extends Table{
 
 
     public static int currentfollowmode = 0; // 1 - mine, 2 - build, 3 - heal
-    public static int prevfollowmode = 0;
     public static boolean forcesavelogs = false;
     public static boolean rtvWaveKey = false;
     public static boolean rtvKey = false;
@@ -182,6 +183,7 @@ public class PanelFragment extends Table{
         });
 
         Events.on(WorldLoadEvent.class, e -> { //Ивент, срабатывающий при загрузке карты
+            afk.reset();
 //            FDEnemyWarning.init();
             initTypes();
             // Auto-enable core resources display when joining a game
@@ -211,7 +213,10 @@ public class PanelFragment extends Table{
             }
         });
 
-        Events.on(MenuReturnEvent.class, e -> pendingAutoMine = false);
+        Events.on(MenuReturnEvent.class, e -> {
+            pendingAutoMine = false;
+            afk.reset();
+        });
 
         Events.on(UnitControlEvent.class, e -> { //Проверка ресурсов при смене юнита
             updatemineitems();
@@ -222,30 +227,17 @@ public class PanelFragment extends Table{
             tryAutoMineOnJoin();
         });
 
-        Events.run(Trigger.update, () -> { //currentfollowmode // 1 - mine, 2 - build, 3 - heal //переключения в режиме афк
+        Events.run(Trigger.update, () -> {
             // Keep retrying auto-mine every frame until unit+core are ready
             if(pendingAutoMine) tryAutoMineOnJoin();
-            if(eneblemining && Navigation.currentlyFollowing == null) startmining();
+            if(afk.enabled()){
+                if(afkTimer.get(12f)) afk.update(control.input.isBuilding, itemtomine);
+            }else if(miningEnabled && Navigation.currentlyFollowing == null && canStartAutoMine()){
+                startmining();
+            }
 
             if (player == null || player.unit() == null) return;
             updateTriControl();
-//            FDEnemyWarning.update();
-            if(Core.settings.getBool("afkmode")){
-                boolean canBuild = BuildPath.anyAffordable() && control.input.isBuilding;
-                if(Navigation.currentlyFollowing == null){currentfollowmode = 1; startmining();}
-                else if(Navigation.currentlyFollowing instanceof BuildPath){
-                    boolean noPlans = player.unit().plans.size == 0;
-                    if(control.input.isBuilding && (noPlans || !BuildPath.anyAffordable())){
-                        currentfollowmode = 1;
-                        if(!noPlans || prevfollowmode == 1) startmining();
-                        else Navigation.follow(new RepairPath(), true);
-                    }
-                } else if(Navigation.currentlyFollowing instanceof MinePath){
-                    if(canBuild) {prevfollowmode = 1; currentfollowmode = 1; Navigation.follow(new BuildPath("self")); } else return;
-                }else if(Navigation.currentlyFollowing instanceof RepairPath){
-                    if(canBuild) {prevfollowmode = 3; currentfollowmode = 3; Navigation.follow(new BuildPath("self")); } else return;
-                }
-            }
         });
     }
 
@@ -809,9 +801,13 @@ public class PanelFragment extends Table{
         tile(grid, col, Icon.production, bundle.get("client.morj.btn.automine"), "@client.fdpanel.automine",
             () -> MinersFDAI.autoMiningActive, MinersFDAI::toggle, null);
         tile(grid, col, Icon.terminal, bundle.get("client.morj.btn.mine"), "@client.fdpanel.mine",
-            () -> eneblemining, () -> {
-                eneblemining = !eneblemining;
-                if(eneblemining) startmining();
+            () -> miningEnabled, () -> {
+                miningEnabled = !miningEnabled;
+                if(afk.enabled()){
+                    if(!miningEnabled) afk.forgetMining();
+                    return;
+                }
+                if(miningEnabled) startmining();
                 else Navigation.stopFollowing();
             }, null);
         tile(grid, col, Icon.download, bundle.get("client.morj.btn.onjoin"), "@client.fdpanel.automineonjoin",
@@ -821,10 +817,6 @@ public class PanelFragment extends Table{
                 if(on){
                     pendingAutoMine = true;
                     tryAutoMineOnJoin();
-                    if(!eneblemining && canStartAutoMine()){
-                        eneblemining = true;
-                        startmining();
-                    }
                 }else{
                     pendingAutoMine = false;
                 }
@@ -832,16 +824,15 @@ public class PanelFragment extends Table{
         tile(grid, col, Icon.defense, bundle.get("client.morj.btn.safe"), "@client.fdpanel.safemine",
             () -> MinersFDAI.safeMining, () -> MinersFDAI.setSafeMining(!MinersFDAI.safeMining), null);
         tile(grid, col, Icon.pause, bundle.get("client.morj.btn.afk"), "@client.fdpanel.afk",
-            () -> settings.getBool("afkmode"), () -> {
-                if(!settings.getBool("afkmode")){
-                    eneblemining = true;
-                    startmining();
-                }else{
-                    Navigation.stopFollowing();
-                }
-                settings.put("afkmode", !settings.getBool("afkmode"));
-                new Toast(1).add(bundle.get("setting.afkmode.name") + ": " + bundle.get(settings.getBool("afkmode") ? "mod.enabled" : "mod.disabled"));
-            }, null);
+            afk::enabled, () -> {
+                afk.setEnabled(!afk.enabled());
+                if(afk.enabled()) afk.update(control.input.isBuilding, itemtomine);
+                new Toast(1).add(bundle.get("client.morj.btn.afk") + " " + bundle.get(afk.enabled() ? "mod.enabled" : "mod.disabled"));
+            }, () -> new AfkDialog(afk).show(), "client.morj.right.afk");
+        if(mobile){
+            tile(grid, col, Icon.settings, bundle.get("client.afk.settings"), "@client.afk.settings",
+                null, () -> new AfkDialog(afk).show(), null);
+        }
         tile(grid, col, Icon.add, bundle.get("client.morj.btn.heal"), "@client.fdpanel.heal",
             null, () -> {
                 currentfollowmode = 3;
@@ -1812,12 +1803,9 @@ public class PanelFragment extends Table{
             setOreEnabled(Items.titanium, true);
         }
 
-        eneblemining = true;
-        startmining();
-
-        if(Navigation.currentlyFollowing instanceof MinePath){
-            pendingAutoMine = false;
-        }
+        miningEnabled = true;
+        if(!afk.enabled()) startmining();
+        pendingAutoMine = false;
     }
 
     private void checkvoids() {

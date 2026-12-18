@@ -715,7 +715,13 @@ public class SettingsMenuDialog extends BaseDialog{
         game.checkPref("savecreate", true);
 //        game.checkPref("blockreplace", true); We have this as a client setting in foo's
         game.checkPref("conveyorpathfinding", true);
-        if(!mobile) game.checkPref("rightangleconveyors", true);
+        if(!mobile){
+            game.checkPref("rightangleconveyors", true);
+            game.checkPref("smartconveyorroutes", false);
+            game.checkPref("buildhistory", true, enabled -> {
+                if(!enabled && control != null && control.input != null) control.input.clearBuildHistory();
+            });
+        }
         game.checkPref("vanillaplacementpath", false);
         if(!mobile) game.checkPref("fooplacementalt", false);
         game.checkPref("hints", true);
@@ -769,6 +775,8 @@ public class SettingsMenuDialog extends BaseDialog{
             Core.graphics.setPreferredFPS(value > 240 ? 0 : value);
         }
 
+        graphics.sliderPref("watchfps", 15, 0, 30, 5, s ->
+            s == 0 ? Core.bundle.get("setting.fpscap.none") : Core.bundle.format("setting.fpscap.text", s));
         graphics.sliderPref("chatopacity", 100, 0, 100, 5, s -> s + "%");
         graphics.sliderPref("lasersopacity", 100, 0, 100, 5, s -> {
             if(ui.settings != null){

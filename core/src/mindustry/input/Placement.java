@@ -801,8 +801,7 @@ public class Placement{
         Pools.freeAll(points);
         points.clear();
         boolean findPath = block != null && block.conveyorPlacement && Core.settings.getBool("conveyorpathfinding", true);
-        if(!mobile && (block instanceof Conveyor || block instanceof StackConveyor || block instanceof Duct)
-            && Core.settings.getBool("rightangleconveyors", true)){
+        if(!mobile && isConveyorLine(block) && Core.settings.getBool("rightangleconveyors", true)){
             // Start along the longer axis. Try the other elbow before routing around obstacles.
             boolean horizontal = Math.abs(endX - startX) >= Math.abs(endY - startY);
             if(tryCorner(block, startX, startY, endX, endY, horizontal, findPath)) return points;
@@ -820,6 +819,111 @@ public class Placement{
                 ? points : normalizeLine(startX, startY, endX, endY);
         }
         return bres.lineNoDiagonal(startX, startY, endX, endY, Pools.get(Point2.class, Point2::new), points);
+    }
+
+    static boolean isConveyorLine(Block block){
+        return block instanceof Conveyor || block instanceof StackConveyor || block instanceof Duct;
+    }
+
+    /** Alternatives for one Ctrl drag. Keep packed coordinates, as the normal planner reuses its Point2 pool. */
+    static class ConveyorRoutes{
+        private enum Shape{ normal, horizontal, vertical, middleX, middleY, path }
+        private final IntSeq[] paths = new IntSeq[Shape.values().length];
+        private final Seq<Shape> options = new Seq<>();
+        private Shape preferred = Shape.normal;
+
+        ConveyorRoutes(){
+            for(int i = 0; i < paths.length; i++) paths[i] = new IntSeq();
+        }
+
+        void clear(){
+            options.clear();
+        }
+
+        void reset(){
+            clear();
+            preferred = Shape.normal;
+        }
+
+        int count(){
+            return options.size;
+        }
+
+        int index(){
+            return options.isEmpty() ? 0 : Math.max(0, options.indexOf(preferred)) + 1;
+        }
+
+        boolean next(){
+            if(count() < 2) return false;
+            preferred = options.get(index() % count());
+            return true;
+        }
+
+        private void include(Shape shape){
+            for(Shape other : options){
+                if(paths[shape.ordinal()].equals(paths[other.ordinal()])) return;
+            }
+            options.add(shape);
+        }
+
+        private void savePoints(Shape shape){
+            IntSeq route = paths[shape.ordinal()];
+            route.clear();
+            for(Point2 point : points) route.add(point.pack());
+            include(shape);
+        }
+
+        private void bend(Block block, Shape shape, int sx, int sy, int ex, int ey, boolean horizontal, int via){
+            IntSeq route = paths[shape.ordinal()];
+            route.clear();
+            route.add(Point2.pack(sx, sy));
+            // In either orientation, walk along the first axis, across, then along the first axis again.
+            int a = horizontal ? sx : sy, b = horizontal ? sy : sx;
+            int endA = horizontal ? ex : ey, endB = horizontal ? ey : ex;
+            while(a != endA || b != endB){
+                if(b == endB) a += Integer.compare(endA, a);
+                else if(a != via) a += Integer.compare(via, a);
+                else b += Integer.compare(endB, b);
+                int x = horizontal ? a : b, y = horizontal ? b : a;
+                if((x != ex || y != ey) && !Build.validPlaceIgnoreUnits(block, player.team(), x, y, -1, true, true)) return;
+                route.add(Point2.pack(x, y));
+            }
+            include(shape);
+        }
+
+        /** The regular route, including an upgrade along an existing belt, is always first. */
+        void choose(Block block, int sx, int sy, int ex, int ey){
+            if(sx == ex && sy == ey) return;
+            savePoints(Shape.normal);
+            if(sx != ex && sy != ey){
+                bend(block, Shape.horizontal, sx, sy, ex, ey, true, ex);
+                bend(block, Shape.vertical, sx, sy, ex, ey, false, ey);
+                if(Math.abs(ex - sx) > 1) bend(block, Shape.middleX, sx, sy, ex, ey, true, (sx + ex) / 2);
+                if(Math.abs(ey - sy) > 1) bend(block, Shape.middleY, sx, sy, ex, ey, false, (sy + ey) / 2);
+            }else{
+                // Straight drags can sidestep a row of buildings on either side.
+                boolean vertical = sx == ex;
+                int axis = vertical ? sx : sy;
+                bend(block, Shape.middleX, sx, sy, ex, ey, vertical, axis - 1);
+                bend(block, Shape.middleY, sx, sy, ex, ey, vertical, axis + 1);
+            }
+
+            Pools.freeAll(points);
+            points.clear();
+            if(Core.settings.getBool("conveyorpathfinding", true)){
+                if(astar(block, sx, sy, ex, ey, false)) savePoints(Shape.path);
+            }else{
+                bres.lineNoDiagonal(sx, sy, ex, ey, Pools.get(Point2.class, Point2::new), points);
+                savePoints(Shape.path);
+            }
+            Pools.freeAll(points);
+            points.clear();
+            IntSeq chosen = paths[options.get(index() - 1).ordinal()];
+            for(int i = 0; i < chosen.size; i++){
+                int pos = chosen.get(i);
+                points.add(Pools.obtain(Point2.class, Point2::new).set(Point2.x(pos), Point2.y(pos)));
+            }
+        }
     }
 
     private static boolean tryCorner(Block block, int x, int y, int endX, int endY, boolean horizontal, boolean check){
@@ -1281,17 +1385,22 @@ public class Placement{
     }
 
     public static Seq<Point2> upgradeLine(int startX, int startY, int endX, int endY){
+        return upgradeLine(control.input.block, startX, startY, endX, endY);
+    }
+
+    static Seq<Point2> upgradeLine(Block block, int startX, int startY, int endX, int endY){
         closed.clear();
         Pools.freeAll(points);
         points.clear();
         var build = world.build(startX, startY);
         points.add(Pools.obtain(Point2.class, Point2::new).set(startX, startY));
         while(build instanceof ChainedBuilding chain && (build.tile.x != endX || build.tile.y != endY) && closed.add(build.id)){
-            if(chain.next() == null) return pathfindLine(true, startX, startY, endX, endY);
             build = chain.next();
+            if(build == null) break;
             points.add(Pools.obtain(Point2.class, Point2::new).set(build.tile.x, build.tile.y));
         }
-        return points;
+        // A loop may close before it reaches the cursor.
+        return points.peek().x == endX && points.peek().y == endY ? points : pathfindLine(block, startX, startY, endX, endY);
     }
 
     /** Calculates optimal node placement for nodes with spacing. Used for bridges and power nodes. */

@@ -5,6 +5,7 @@ import arc.Events;
 import arc.scene.ui.Label;
 import arc.scene.ui.Slider;
 import arc.struct.IntSet;
+import arc.struct.ObjectSet;
 import arc.struct.Seq;
 import arc.util.Time;
 import mindustry.content.Blocks;
@@ -122,15 +123,15 @@ public class CustomBuildLogic {
      * until its footprint is free. A plan that can never fit is dropped, as vanilla does.
      * @param broken positions already queued for breaking in this placement
      */
-    public static void placeAfterCleanup(BuildPlan plan, IntSet broken) {
+    public static boolean placeAfterCleanup(BuildPlan plan, IntSet broken) {
         Unit unit = player.unit();
-        if (unit == null || plan.block == null || isUnplaceable(plan.block)) return;
+        if (unit == null || plan.block == null || isUnplaceable(plan.block)) return false;
         if(plan.build() != null && plan.build().team == player.team() && plan.block == plan.build().block
             && plan.x == plan.build().tileX() && plan.y == plan.build().tileY()
-            && (!plan.block.rotate || plan.rotation == plan.build().rotation)) return;
+            && (!plan.block.rotate || plan.rotation == plan.build().rotation)) return false;
 
         Seq<Building> clear = new Seq<>();
-        if (!blockers(plan, clear) || clear.isEmpty()) return;
+        if (!blockers(plan, clear) || clear.isEmpty()) return false;
 
         for (Building b : clear) {
             if(broken.add(b.pos()) && !breakQueued(unit, b)){
@@ -139,6 +140,7 @@ public class CustomBuildLogic {
         }
         pending.removeAll(p -> p.plan.x == plan.x && p.plan.y == plan.y);
         pending.add(new Pending(plan, unit));
+        return true;
     }
 
     public static void update() {
@@ -156,7 +158,6 @@ public class CustomBuildLogic {
             BuildPlan plan = p.plan;
             if (control.input.validPlace(plan.x, plan.y, plan.block, plan.rotation, null, true)) {
                 unit.addBuild(plan);
-                control.input.playerPlanTree.insert(plan);
                 pending.remove(i);
                 continue;
             }
@@ -203,5 +204,11 @@ public class CustomBuildLogic {
 
     public static void cancelPending(){
         pending.clear();
+    }
+
+    public static int cancelPending(ObjectSet<BuildPlan> cancelled){
+        int size = pending.size;
+        pending.removeAll(p -> cancelled.contains(p.plan));
+        return size - pending.size;
     }
 }

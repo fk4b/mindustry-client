@@ -59,9 +59,42 @@ public final class WatchWindows{
 
     public static void renderNext(){
         if(windows.isEmpty() || !ui.hudfrag.shown || world.width() == 0) return;
-        // Render at most one extra viewport per frame, rotating through the open windows.
-        nextWindow %= windows.size;
-        windows.get(nextWindow++).capture();
+        // Independent limits per view. A slow main frame never causes a burst of catch-up renders.
+        int fps = Core.settings.getInt("watchfps", 15);
+        long now = Time.nanos();
+        for(int i = 0; i < windows.size; i++){
+            nextWindow %= windows.size;
+            WatchWindow window = windows.get(nextWindow++);
+            if(window.clock.due(now, fps)){
+                window.capture();
+                break;
+            }
+        }
+    }
+
+    static class CaptureClock{
+        private int rate = -1;
+        private long next;
+
+        boolean due(long now, int fps){
+            if(rate != fps){
+                rate = fps;
+                next = now;
+            }
+            if(fps <= 0) return true;
+            if(now < next) return false;
+            long period = 1_000_000_000L / fps;
+            next = now - next >= period ? now + period : next + period;
+            return true;
+        }
+    }
+
+    public static boolean ownsScroll(){
+        for(int i = 0; i < windows.size; i++){
+            var canvas = windows.get(i).canvas;
+            if(Core.scene.getHoverElement() == canvas || canvas.hasScroll()) return true;
+        }
+        return false;
     }
 
     private static void closeAll(){
@@ -78,6 +111,7 @@ public final class WatchWindows{
     }
 
     private static class WatchWindow extends Table{
+        final CaptureClock clock = new CaptureClock();
         final int slot;
         final Camera view = new Camera();
         final Element canvas;

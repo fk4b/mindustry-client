@@ -284,6 +284,7 @@ public class MobileInput extends InputHandler implements GestureListener{
             t.button(Icon.cancel, Styles.cleari, () -> {
                 if(!player.dead()){
                     mindustry.client.fallen.CustomBuildLogic.cancelPending();
+                    mindustry.client.utils.PlastaniumCrossings.cancelPending();
                     player.unit().clearBuilding();
                 }
                 selectPlans.clear();
