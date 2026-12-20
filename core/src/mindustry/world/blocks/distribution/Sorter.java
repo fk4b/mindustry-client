@@ -86,7 +86,7 @@ public class Sorter extends Block{
 
             super.draw();
 
-            if(sortItem != null){
+            if(sortItem != null && renderer != null && renderer.drawSorterIcons){
                 TextureRegion icon = sortItem.fullIcon;
                 float size = tilesize * 0.6f;
                 float scale = size / Math.max(icon.width, icon.height);

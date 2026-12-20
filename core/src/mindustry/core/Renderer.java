@@ -17,12 +17,14 @@ import mindustry.client.*;
 import mindustry.client.morj.WatchWindows;
 import mindustry.content.*;
 import mindustry.game.EventType.*;
+import mindustry.game.Team;
 import mindustry.gen.*;
 import mindustry.graphics.*;
 import mindustry.graphics.g3d.*;
 import mindustry.maps.*;
 import mindustry.type.*;
 import mindustry.world.blocks.*;
+import mindustry.world.blocks.distribution.Sorter;
 
 import static arc.Core.*;
 import static mindustry.Vars.*;
@@ -39,6 +41,7 @@ public class Renderer implements ApplicationListener{
     public final LightRenderer lights = new LightRenderer();
     public final Pixelator pixelator = new Pixelator();
     private @Nullable SuperGraphics superGraphics;
+    public boolean drawSorterIcons;
     public PlanetRenderer planets;
 
     public @Nullable Bloom bloom;
@@ -313,6 +316,22 @@ public class Renderer implements ApplicationListener{
         }
     }
 
+    private void updateSorterIcons(){
+        // Hide icons even if the player selects 1x and postpones the restart.
+        boolean show = superGraphics != null && superGraphics.isActive() && settings.getInt(SuperGraphics.setting, 0) != 0;
+        if(drawSorterIcons == show) return;
+        drawSorterIcons = show;
+
+        // Sorters are cached and do not belong to the updating building group.
+        for(Team team : Team.all){
+            var data = state.teams.getOrNull(team);
+            if(data == null) continue;
+            data.buildingTypes.each((block, builds) -> {
+                if(block instanceof Sorter) builds.each(Building::recache);
+            });
+        }
+    }
+
     public void draw(){
         Events.fire(Trigger.preDraw);
         //MapPreviewLoader.checkPreviews();
@@ -332,6 +351,7 @@ public class Renderer implements ApplicationListener{
 
         Draw.proj(camera);
 
+        updateSorterIcons();
         blocks.checkChanges();
         blocks.processBlocks();
 

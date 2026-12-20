@@ -34,6 +34,11 @@ public final class SuperGraphics implements Disposable{
         };
     }
 
+    /** False when the current window size requires a fallback to native resolution. */
+    public boolean isActive(){
+        return buffer != null;
+    }
+
     public void draw(Runnable drawWorld){
         int width = Core.graphics.getBackBufferWidth(), height = Core.graphics.getBackBufferHeight();
         if(width != screenWidth || height != screenHeight){
