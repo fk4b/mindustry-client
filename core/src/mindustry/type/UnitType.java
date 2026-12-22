@@ -1835,7 +1835,9 @@ public class UnitType extends UnlockableContent implements Senseable{
 
     public <T extends Unit & Tankc> void drawTank(T unit){
         applyColor(unit);
-        Draw.rect(treadRegion, unit.x, unit.y, unit.rotation - 90);
+        // Expedition's walking tanks have a transparent 1px base and a complete gait in each frame.
+        boolean bakedGait = treadRegion.width == 1 && treadRegion.height == 1 && name.startsWith("dp-nc-");
+        if(!bakedGait) Draw.rect(treadRegion, unit.x, unit.y, unit.rotation - 90);
 
         if(treadRegion.found()){
             int frame = (int)(unit.treadTime()) % treadFrames;
@@ -1848,6 +1850,7 @@ public class UnitType extends UnlockableContent implements Senseable{
                 for(int side : Mathf.signs){
                     Tmp.v1.set(xOffset * side, yOffset).rotate(unit.rotation - 90);
                     Draw.rect(region, unit.x + Tmp.v1.x / 4f, unit.y + Tmp.v1.y / 4f, treadRect.width / 4f, region.height * region.scale / 4f, unit.rotation - 90);
+                    if(bakedGait && xOffset == 0f) break; // mirrored placement would redraw this exact quad
                 }
             }
         }

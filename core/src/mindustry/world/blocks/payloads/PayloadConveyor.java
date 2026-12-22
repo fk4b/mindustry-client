@@ -24,9 +24,11 @@ public class PayloadConveyor extends Block{
     public Interp interp = Interp.pow5;
     public float payloadLimit = 3f;
     public boolean pushUnits = true;
+    private final boolean expeditionBelt;
 
     public PayloadConveyor(String name){
         super(name);
+        expeditionBelt = this.name.equals("dp-payload-conveyor-huge");
         group = BlockGroup.payloads;
         size = 3;
         rotate = true;
@@ -215,13 +217,36 @@ public class PayloadConveyor extends Block{
         public void draw(){
             super.draw();
 
+            // At overview zoom keep the direction, ports and actual payload, skip animated slices.
+            if(expeditionBelt && !Lod.l2){
+                Draw.rect(topRegion, x, y, rotdeg());
+            }else{
+                drawMovingSurface();
+            }
+            Draw.reset();
+
+            for(int i = 0; i < 4; i++){
+                if(!blends(i)){
+                    Draw.rect(edgeRegion, x, y, i * 90);
+                }
+            }
+
+            Draw.z(Layer.blockOver);
+
+            if(item != null){
+                item.draw();
+            }
+        }
+
+        private void drawMovingSurface(){
             float dst = 0.8f;
 
-            float glow = Math.max((dst - (Math.abs(fract() - 0.5f) * 2)) / dst, 0);
+            float phase = fract();
+            float glow = Math.max((dst - (Math.abs(phase - 0.5f) * 2)) / dst, 0);
             Draw.mixcol(team.color, glow);
 
             float s = tilesize * size;
-            float trnext = s * fract(), trprev = s * (fract() - 1), rot = rotdeg();
+            float trnext = s * phase, trprev = s * (phase - 1), rot = rotdeg();
 
             //next
             TextureRegion clipped = clipRegion(tile.getHitbox(Tmp.r1), tile.getHitbox(Tmp.r2).move(trnext, 0), topRegion);
@@ -239,25 +264,11 @@ public class PayloadConveyor extends Block{
 
             for(int i = 0; i < 4; i++){
                 if(blends(i) && i != rotation){
-                    Draw.alpha(1f - Interp.pow5In.apply(fract()));
+                    Draw.alpha(1f - Interp.pow5In.apply(phase));
                     //prev from back
                     Tmp.v1.set(widthPrev, heightPrev).rotate(i * 90 + 180);
                     Draw.rect(clipped, x + Tmp.v1.x, y + Tmp.v1.y, i * 90 + 180);
                 }
-            }
-
-            Draw.reset();
-
-            for(int i = 0; i < 4; i++){
-                if(!blends(i)){
-                    Draw.rect(edgeRegion, x, y, i * 90);
-                }
-            }
-
-            Draw.z(Layer.blockOver);
-
-            if(item != null){
-                item.draw();
             }
         }
 

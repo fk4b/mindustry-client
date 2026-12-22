@@ -42,9 +42,11 @@ public class StackConveyor extends Block implements Autotiler{
     public float recharge = 2f;
     public Effect loadEffect = Fx.conveyorPoof;
     public Effect unloadEffect = Fx.conveyorPoof;
+    private final boolean expeditionBelt;
 
     public StackConveyor(String name){
         super(name);
+        expeditionBelt = this.name.equals("dp-null-conveyor");
 
         rotate = true;
         update = true;
@@ -163,6 +165,9 @@ public class StackConveyor extends Block implements Autotiler{
 
         @Override
         public void draw(){
+            // The cached base is already visible. Empty null belts don't need a dynamic pass.
+            boolean batchStacks = expeditionBelt && !glowRegion.found();
+            if(batchStacks && (link == -1 || lastItem == null)) return;
             Draw.z(Layer.block - 0.1f);
 
             Tile from = world.tile(link);
@@ -179,29 +184,30 @@ public class StackConveyor extends Block implements Autotiler{
 
             if(link == -1 || from == null || lastItem == null) return;
 
-            int fromRot = from.build == null ? rotation : from.build.rotation;
-
             //offset
             Tmp.v1.set(from.worldx(), from.worldy());
             Tmp.v2.set(x, y);
             Tmp.v1.interpolate(Tmp.v2, 1f - cooldown, Interp.linear);
 
-            //rotation
-            float a = (fromRot%4) * 90;
-            float b = (rotation%4) * 90;
-            if((fromRot%4) == 3 && (rotation%4) == 0) a = -1 * 90;
-            if((fromRot%4) == 0 && (rotation%4) == 3) a =  4 * 90;
+            // Data-patch trays and vanilla item icons use different textures. Give each a sorted
+            // layer below blocks so an entire belt can draw its trays, then its cargo, in batches.
+            if(!batchStacks || Lod.l2){
+                int fromRot = from.build == null ? rotation : from.build.rotation;
+                float a = (fromRot%4) * 90;
+                float b = (rotation%4) * 90;
+                if((fromRot%4) == 3 && (rotation%4) == 0) a = -1 * 90;
+                if((fromRot%4) == 0 && (rotation%4) == 3) a =  4 * 90;
 
-            if(glowRegion.found()){
-                Draw.z(Layer.blockAdditive + 0.01f);
+                if(batchStacks) Draw.z(Layer.block - 0.09f);
+                else if(glowRegion.found()) Draw.z(Layer.blockAdditive + 0.01f);
+                Draw.rect(stackRegion, Tmp.v1.x, Tmp.v1.y, Mathf.lerp(a, b, Interp.smooth.apply(1f - Mathf.clamp(cooldown * 2, 0f, 1f))));
             }
 
-            //stack
-            Draw.rect(stackRegion, Tmp.v1.x, Tmp.v1.y, Mathf.lerp(a, b, Interp.smooth.apply(1f - Mathf.clamp(cooldown * 2, 0f, 1f))));
-
             //item
+            if(batchStacks) Draw.z(Layer.block - (lastItem.isPatchContent() ? 0.07f : 0.08f));
             float size = itemSize * Mathf.lerp(Math.min((float)items.total() / itemCapacity, 1), 1f, 0.4f);
             Draw.rect(lastItem.fullIcon, Tmp.v1.x, Tmp.v1.y, size, size, 0);
+            if(batchStacks) Draw.z(Layer.block - 0.1f);
         }
 
         @Override
