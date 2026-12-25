@@ -88,10 +88,11 @@ public class EntityIO{
         method.addAnnotation(CallSuper.class);
 
         if(write){
-            //write short revision
-            st("write.s($L)", revisions.peek().version);
-            //write uses most recent revision
-            for(RevisionField field : revisions.peek().fields){
+            // Some client builds reverted layout changes under new revision numbers.
+            // Keep reading those numbers, but write the first identical layout known to stock clients.
+            Revision current = revisions.peek();
+            st("write.s($L)", revisions.find(current::sameLayout).version);
+            for(RevisionField field : current.fields){
                 if(fieldHasAnno(field, allFields, NoSerialize.class)) continue;
                 io(field.type, "this." + field.name, false);
             }
@@ -334,6 +335,15 @@ public class EntityIO{
         }
 
         Revision(){}
+
+        boolean sameLayout(Revision other){
+            if(fields.size != other.fields.size) return false;
+            for(int i = 0; i < fields.size; i++){
+                RevisionField a = fields.get(i), b = other.fields.get(i);
+                if(!a.name.equals(b.name) || !a.type.equals(b.type)) return false;
+            }
+            return true;
+        }
 
         /** @return whether these two revisions are compatible */
         boolean equal(Seq<FieldSpec> specs){

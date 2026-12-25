@@ -4,7 +4,6 @@ import arc.*
 import arc.math.geom.*
 import arc.util.*
 import mindustry.*
-import mindustry.client.ClientVars.*
 import mindustry.gen.*
 import mindustry.input.*
 
@@ -12,8 +11,20 @@ object Spectate { // FINISHME v8: Remove this as vanilla now has a spectate feat
     var pos: Position? = null
     var cursor = false
 
+    fun clear() {
+        val refresh = pos is Player
+        pos = null
+        cursor = false
+        if (refresh && Vars.ui?.listfrag?.shown() == true) Vars.ui.listfrag.rebuild()
+    }
+
     fun update() {
         val pos = pos ?: return
+        if ((pos is Building && !pos.isValid) || (pos is Player && !pos.isAdded)) {
+            clear()
+            (Vars.control?.input as? DesktopInput)?.panning = false
+            return
+        }
         if (cursor && pos is Player) Tmp.v1.set(pos.mouseX, pos.mouseY) else Tmp.v1.set(pos)
         Core.camera.position.lerpDelta(Tmp.v1, if (Core.settings.getBool("smoothcamera")) 0.08f else 1f)
     }
@@ -21,7 +32,10 @@ object Spectate { // FINISHME v8: Remove this as vanilla now has a spectate feat
     @JvmOverloads
     fun spectate(pos: Position, cursor: Boolean = false) {
         if (pos.x < -Vars.finalWorldBounds || pos.y < -Vars.finalWorldBounds || pos.x > Vars.world.unitWidth() + Vars.finalWorldBounds || pos.y > Vars.world.unitHeight() + Vars.finalWorldBounds) return
-        (Vars.control.input as? DesktopInput)?.panning = true
+        (Vars.control?.input as? DesktopInput)?.apply {
+            spectating = null
+            panning = true
+        }
         this.pos = pos
         this.cursor = cursor
     }

@@ -337,6 +337,38 @@ public class ApplicationTests{
     }
 
     @Test
+    void compatibleEntityRevisions(){
+        // The network world starts with the joining player. Saves and network worlds both include units.
+        Player guest = Player.create();
+        guest.selectedBlock = Blocks.conveyor;
+        guest.selectedRotation = 3;
+        Player restored = Player.create();
+        checkEntityRevision(guest, restored, 2, 4);
+        assertSame(Blocks.conveyor, restored.selectedBlock);
+        assertEquals(3, restored.selectedRotation);
+
+        Unit dagger = UnitTypes.dagger.create(Team.sharded);
+        dagger.health = 30f;
+        Unit copy = UnitTypes.dagger.create(Team.sharded);
+        checkEntityRevision(dagger, copy, 9, 11);
+        assertEquals(dagger.health, copy.health);
+        checkEntityRevision(UnitTypes.alpha.create(Team.sharded), UnitTypes.alpha.create(Team.sharded), 5, 7);
+        checkEntityRevision(WorldLabel.create(), WorldLabel.create(), 1, 3);
+    }
+
+    private void checkEntityRevision(Entityc source, Entityc copy, int stockRevision, int clientRevision){
+        ByteBuffer data = ByteBuffer.allocate(4096);
+        source.write(new Writes(new ByteBufferOutput(data)));
+        data.flip();
+        assertEquals(stockRevision, data.getShort(0), source.getClass().getSimpleName());
+
+        // Earlier client builds wrote the same fields under a different revision.
+        data.putShort(0, (short)clientRevision);
+        copy.read(new Reads(new ByteBufferInput(data)));
+        assertFalse(data.hasRemaining());
+    }
+
+    @Test
     void saveLoad(){
         world.loadMap(testMap);
         Map map = state.map;

@@ -97,6 +97,8 @@ public class DesktopInput extends InputHandler{
     @Override
     public void reset(){
         super.reset();
+        setPanning(false);
+        dragX = Float.NaN;
         resetConveyorRoute();
         shouldShoot = false;
         deleting = false;
@@ -385,10 +387,6 @@ public class DesktopInput extends InputHandler{
             new Toast(1f).add(cancelled == 0 ? bundle.get("client.buildhistory.empty") :
                 bundle.format("client.buildhistory.undone", cancelled));
         }
-        boolean panCam = false;
-        float camSpeed = (!Core.input.keyDown(Binding.boost) ? panSpeed : panBoostSpeed) * Time.delta;
-        boolean detached = settings.getBool("detach-camera", false);
-
         if(scene.getKeyboardFocus() == null){
             if(input.keyTap(Binding.showInvertedTurretRanges)) showingInvTurrets = !showingInvTurrets;
             else if(input.keyTap(Binding.showAlliedTurretRanges)) showingAllyTurrets = !showingAllyTurrets;
@@ -482,56 +480,18 @@ public class DesktopInput extends InputHandler{
             }
         }
 
-        if(!scene.hasField() && !scene.hasDialog()){
+        boolean cameraInput = !scene.hasField() && !scene.hasDialog();
+        if(cameraInput){
             if(input.keyTap(Binding.debugHitboxes)) Core.settings.toggle("drawhitboxes");
 
             if(input.keyTap(Binding.teleportCursor) && (state.rules.editor || state.rules.infiniteResources) && !net.client()){
                 if(player.dead()){
-                    camera.position.set(input.mouseWorld());
+                    panCamera(input.mouseWorld());
                 }else{
                     player.unit().set(input.mouseWorld());
                 }
             }
-
-            if(input.keyTap(Binding.detachCamera)){
-                settings.put("detach-camera", detached = !detached);
-                if(!detached){
-                    panning = false;
-                }
-                spectating = null;
-            }
-
-            if(input.keyDown(Binding.pan)){
-                panCam = true;
-                panning = true;
-                spectating = null;
-                logicCutscene = false; // Cancel the cutscene
-                if(state.gameOver && !state.rules.pvp) followGameEndPan = false;
-            }
-
-            if(Core.settings.getBool("returnonmove") && ((!input.keyDown(Binding.freecamModifier) && (Math.abs(Core.input.axis(Binding.moveX)) > 0 || Math.abs(Core.input.axis(Binding.moveY)) > 0)) || input.keyDown(Binding.mouseMove))){
-                panning = false;
-                spectating = null;
-            }
         }
-
-        // FINISHME(v147): Vanilla has some sort of detach keybind now, can we use that instead?
-        if(input.keyDown(Binding.freecamModifier) && (input.axis(Binding.moveX) != 0f || input.axis(Binding.moveY) != 0f) && scene.getKeyboardFocus() == null){
-            spectating = null;
-            panning = true;
-            logicCutscene = false; // Cancel the cutscene
-            if(state.gameOver && !state.rules.pvp) followGameEndPan = false;
-            boolean spectated = Spectate.INSTANCE.getPos() != null;
-            Spectate.INSTANCE.setPos(null);
-            if(spectated && ui.listfrag.shown()) ui.listfrag.rebuild();
-            float speed = Time.delta;
-            speed *= camera.width;
-            speed /= 75f;
-            camera.position.add(input.axis(Binding.moveX) * speed, input.axis(Binding.moveY) * speed);
-        }
-
-        panning |= detached;
-
 
         if(input.keyDown(Binding.dropPayload) && scene.getKeyboardFocus() == null){
             mode = payloadPlace;
@@ -544,27 +504,7 @@ public class DesktopInput extends InputHandler{
             FindDialog.INSTANCE.show();
         }
 
-        if(!locked){
-            if(((player.dead() || state.isPaused() || detached) && !ui.chatfrag.shown()) && !scene.hasField() && !scene.hasDialog()){
-                if(input.keyDown(Binding.mouseMove)){
-                    panCam = true;
-                }
-
-                Core.camera.position.add(Tmp.v1.setZero().add(Core.input.axis(Binding.moveX), Core.input.axis(Binding.moveY)).nor().scl(camSpeed));
-            }else if((!player.dead() || spectating != null) && !panning){
-                //TODO do not pan
-                Team corePanTeam = state.won ? state.rules.waveTeam : player.team();
-                Position coreTarget = state.gameOver && !state.rules.pvp && corePanTeam.data().lastCore != null ? corePanTeam.data().lastCore : null;
-                Position panTarget = coreTarget != null && followGameEndPan ? coreTarget : spectating != null ? spectating : player;
-
-                Core.camera.position.lerpDelta(panTarget, Core.settings.getBool("smoothcamera") ? 0.08f : 1f);
-            }
-
-            if(panCam){
-                Core.camera.position.x += Mathf.clamp((Core.input.mouseX() - Core.graphics.getWidth() / 2f) * panScale, -1, 1) * camSpeed;
-                Core.camera.position.y += Mathf.clamp((Core.input.mouseY() - Core.graphics.getHeight() / 2f) * panScale, -1, 1) * camSpeed;
-            }
-        }
+        updateCamera(locked, cameraInput && !ui.chatfrag.shown(), scene.getKeyboardFocus() == null && input.keyDown(Binding.freecamModifier));
 
         shouldShoot = !locked;
         Tile cursor = tileAt(Core.input.mouseX(), Core.input.mouseY());
@@ -678,14 +618,13 @@ public class DesktopInput extends InputHandler{
                         });
 
                         //double tap to center camera
-                        if(lastCtrlGroup == i && Time.timeSinceMillis(lastCtrlGroupSelectMillis) < 400){
+                        if(selectedUnits.any() && lastCtrlGroup == i && Time.timeSinceMillis(lastCtrlGroupSelectMillis) < 400){
                             float totalX = 0, totalY = 0;
                             for(Unit unit : selectedUnits){
                                 totalX += unit.x;
                                 totalY += unit.y;
                             }
-                            panning = true;
-                            Core.camera.position.set(totalX / selectedUnits.size, totalY / selectedUnits.size);
+                            panCamera(Tmp.v1.set(totalX / selectedUnits.size, totalY / selectedUnits.size));
                         }
                         lastCtrlGroup = i;
                         lastCtrlGroupSelectMillis = Time.millis();
@@ -734,16 +673,7 @@ public class DesktopInput extends InputHandler{
                     recentRespawnTimer = 1f;
                 }
             }
-            if(input.keyTap(Binding.select)){
-                if(Core.input.shift()){
-                    dragX = Core.input.mouseWorld().x;
-                    dragY = Core.input.mouseWorld().y;
-                }else{
-                    dragX = Float.NaN;
-                }
-            }
-            if(!hidingUnits && input.shift() && input.keyRelease(Binding.select) && !isPlacing()
-                && !Float.isNaN(dragX) && Core.input.mouseWorld().dst2(dragX, dragY) < tilesize * tilesize){
+            if(processorClicked()){
                 Vec2 mouseWorld = Core.input.mouseWorld();
                 Unit on = selectedUnit(true);
                 if(on != null && on.controller() instanceof LogicAI ai && ai.controller != null) {
@@ -757,6 +687,8 @@ public class DesktopInput extends InputHandler{
                     shouldShoot = false;
                 }
             }
+        }else{
+            dragX = Float.NaN;
         }
 
         if(!player.dead() && !state.isPaused() && !locked){
@@ -817,9 +749,7 @@ public class DesktopInput extends InputHandler{
         }
 
         if(input.keyTap(Binding.resetCamera) && !(mode == placing && conveyorRouteCount() > 0 && input.keyTap(Binding.nextConveyorRoute)) && !WatchWindows.ownsScroll() && scene.getKeyboardFocus() == null && (cursor == null || cursor.build == null || !(cursor.build.block.rotate && cursor.build.block.quickRotate && cursor.build.interactable(player.team()))) && !input.alt()){
-            panning = false;
-            Spectate.INSTANCE.setPos(null); // FINISHME: Vanilla has a spectate feature now
-            if(ui.listfrag.shown()) ui.listfrag.rebuild();
+            setPanning(false);
         }
 
         //zoom camera
@@ -1370,11 +1300,91 @@ public class DesktopInput extends InputHandler{
         }
     }
 
+    /** Shift-click inspects the controller only if the gesture wasn't used to command, boost or pan. */
+    protected boolean processorClicked(){
+        if(commandMode || hidingUnits || isPlacing() || !input.shift() || input.keyDown(Binding.pan) || input.keyDown(Binding.freecamModifier)
+            || (!player.dead() && player.unit().type.canBoost && input.keyDown(Binding.boost))){
+            dragX = Float.NaN;
+            return false;
+        }
+        if(input.keyTap(Binding.select)){
+            Vec2 mouse = input.mouseWorld();
+            dragX = mouse.x;
+            dragY = mouse.y;
+        }
+        if(Float.isNaN(dragX) || !input.keyRelease(Binding.select)) return false;
+        boolean clicked = input.mouseWorld().dst2(dragX, dragY) < tilesize * tilesize;
+        dragX = Float.NaN;
+        return clicked;
+    }
+
+    /** Manual camera input must release both vanilla unit follow and the client's spectate target. */
+    private void stopSpectating(){
+        spectating = null;
+        Spectate.INSTANCE.clear();
+    }
+
+    private void setPanning(boolean enabled){
+        panning = enabled;
+        stopSpectating();
+    }
+
+    @Override
+    public void spectate(Unit unit){
+        setPanning(false);
+        super.spectate(unit);
+    }
+
     @Override
     public void panCamera(Vec2 position){
         if(!locked()){
-            panning = true;
             camera.position.set(position);
+            setPanning(true);
+        }
+    }
+
+    protected void updateCamera(boolean locked, boolean allowInput, boolean freecamModifier){
+        boolean detached = settings.getBool("detach-camera", false);
+        if(allowInput && input.keyTap(Binding.detachCamera)){
+            settings.put("detach-camera", detached = !detached);
+            setPanning(detached);
+        }
+
+        float dx = allowInput ? input.axis(Binding.moveX) : 0f, dy = allowInput ? input.axis(Binding.moveY) : 0f;
+        boolean moving = dx != 0f || dy != 0f;
+        boolean freecam = freecamModifier && moving;
+        boolean moveCamera = allowInput && (player.dead() || state.isPaused() || detached);
+        boolean mouseMove = allowInput && input.keyDown(Binding.mouseMove);
+        boolean pan = allowInput && input.keyDown(Binding.pan);
+
+        // While pan is held, return-on-move must not pull the camera back every frame.
+        if(pan || freecam){
+            setPanning(true);
+            logicCutscene = false;
+            if(state.gameOver && !state.rules.pvp) followGameEndPan = false;
+        }else if(moving || mouseMove){
+            if(settings.getBool("returnonmove")) setPanning(false);
+            else if(moveCamera) stopSpectating();
+        }
+        panning |= detached;
+        if(locked) return;
+
+        float camSpeed = (input.keyDown(Binding.boost) ? panBoostSpeed : panSpeed) * Time.delta;
+        if(freecam){
+            float speed = Time.delta * camera.width / 75f;
+            camera.position.add(dx * speed, dy * speed);
+        }else if(moveCamera){
+            camera.position.add(Tmp.v1.set(dx, dy).nor().scl(camSpeed));
+        }else if((!player.dead() || spectating != null) && !panning){
+            Team corePanTeam = state.won ? state.rules.waveTeam : player.team();
+            Position coreTarget = state.gameOver && !state.rules.pvp && corePanTeam.data().lastCore != null ? corePanTeam.data().lastCore : null;
+            Position panTarget = coreTarget != null && followGameEndPan ? coreTarget : spectating != null ? spectating : player;
+            camera.position.lerpDelta(panTarget, settings.getBool("smoothcamera") ? 0.08f : 1f);
+        }
+
+        if(pan || (moveCamera && mouseMove)){
+            camera.position.x += Mathf.clamp((input.mouseX() - graphics.getWidth() / 2f) * panScale, -1, 1) * camSpeed;
+            camera.position.y += Mathf.clamp((input.mouseY() - graphics.getHeight() / 2f) * panScale, -1, 1) * camSpeed;
         }
     }
 
