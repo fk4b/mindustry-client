@@ -165,8 +165,10 @@ public class PanelFragment extends Table{
                 drawUnits();
                 FDAutoShoot.drawTarget();
                 FDAutoShoot.drawUnitAim();
+                DamageHeatmap.draw();
                 DamageNumbers.draw();
                 TransportScan.draw();
+                TurretReadiness.draw();
                 DuctMarks.draw();
                 OverdrivePreview.draw();
                 ProjectorRanges.draw();
@@ -264,6 +266,8 @@ public class PanelFragment extends Table{
         BuilderAssist.init();
         AutoDrillPlacer.init();
         ThreatRadar.init();
+        DefenseReplay.init();
+        DamageHeatmap.init();
         WaveForecast.init();
         SquadCommander.init();
         AreaUpgrade.init();
@@ -1008,6 +1012,24 @@ public class PanelFragment extends Table{
             () -> WaveForecast.enabled, WaveForecast::toggle, WaveForecast::showSettings, "client.morj.right.forecast");
         tile(grid, col, Icon.commandRally, bundle.get("client.morj.btn.squad"), "@client.fdpanel.squad",
             SquadCommander::active, SquadCommander::toggle, SquadCommander::showSettings, "client.morj.right.squad");
+        tile(grid, col, Icon.commandAttack, bundle.get("client.morj.btn.assault"), "@client.fdpanel.assault",
+            SquadCommander::syncActive, SquadCommander::toggleSync, null);
+        tile(grid, col, Icon.modeAttack, bundle.get("client.morj.btn.ambush"), "@client.fdpanel.ambush",
+            SquadCommander::ambushActive, SquadCommander::toggleAmbush, null);
+        tile(grid, col, Icon.modeSurvival, bundle.get("client.morj.btn.front"), "@client.fdpanel.front",
+            SquadCommander::frontActive, SquadCommander::toggleFront, null);
+        tile(grid, col, Icon.defense, bundle.get("client.morj.btn.readiness"), "@client.fdpanel.turretreadiness",
+            () -> settings.getBool("turretreadiness", false),
+            () -> settings.put("turretreadiness", !settings.getBool("turretreadiness", false)), null);
+        tile(grid, col, Icon.play, bundle.get("client.morj.btn.replay"), "@client.fdpanel.defensereplay",
+            null, DefenseReplay::open, DefenseReplay::toggleRecording, "client.morj.right.replay");
+        tile(grid, col, Icon.chartAlt, bundle.get("client.morj.btn.breach"), "@client.fdpanel.breach",
+            null, DefenseReplay::review, null);
+        tile(grid, col, Icon.terrain, bundle.get("client.morj.btn.heat"), "@client.fdpanel.heat",
+            DamageHeatmap::enabled, DamageHeatmap::toggle, null);
+        tile(grid, col, Icon.eye, bundle.get("client.morj.btn.alertcam"), "@client.fdpanel.alertcam",
+            () -> settings.getBool("emergencycamera", false),
+            () -> settings.put("emergencycamera", !settings.getBool("emergencycamera", false)), null);
         tile(grid, col, Icon.commandAttack, bundle.get("client.morj.btn.mark"), "@client.fdpanel.focusmark",
             FocusMarks::hasOwn, FocusMarks::toggle, FocusMarks::showSettings, "client.morj.right.mark");
         tile(grid, col, new TextureRegionDrawable(Blocks.duo.uiIcon), bundle.get("client.morj.btn.builds"), "@client.fdpanel.smartbuildings",

@@ -35,6 +35,7 @@ public class Binding{
 
     rebuildSelect = KeyBind.add("rebuild_select", KeyCode.b),
     schematicSelect = KeyBind.add("schematic_select", KeyCode.f),
+    schematicRepeat = KeyBind.add("schematic_repeat", KeyCode.controlLeft),
     schematicFlipX = KeyBind.add("schematic_flip_x", KeyCode.z),
     schematicFlipY = KeyBind.add("schematic_flip_y", KeyCode.x),
     schematicMenu = KeyBind.add("schematic_menu", KeyCode.t),

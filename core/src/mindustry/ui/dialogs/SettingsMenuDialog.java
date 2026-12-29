@@ -600,6 +600,10 @@ public class SettingsMenuDialog extends BaseDialog{
         client.sliderPref("logicmemorycols", 10, 2, 15, 1, s -> String.valueOf(s));
         client.sliderPref("logicmemorydecimals", 0, 0, 8, 1, s -> String.valueOf(s));
         client.checkPref("transportscan", false);
+        client.checkPref("turretreadiness", false);
+        client.checkPref("defensereplay", true);
+        client.checkPref("damageheatmap", false);
+        client.checkPref("emergencycamera", false);
         client.checkPref("oreadsorb", true);
         client.checkPref("rtsgroups", true);
         client.sliderPref("rtswound", 50, 10, 90, 5, s -> s + "%");

@@ -14,6 +14,7 @@ import arc.struct.*;
 import arc.util.*;
 import mindustry.ai.*;
 import mindustry.ai.types.*;
+import mindustry.client.fallen.SquadDefense.*;
 import mindustry.game.*;
 import mindustry.game.EventType.*;
 import mindustry.gen.*;
@@ -37,7 +38,7 @@ public class SquadCommander{
     private enum State{hold, retreat}
     private enum Shape{line, wedge, arc, ring}
     private enum Tactic{hold, advance, cautious}
-    private enum Tool{draw, move, focus, advance}
+    private enum Tool{draw, move, focus, advance, sync, ambush, front}
 
     static class Member{
         final int id;
@@ -66,6 +67,10 @@ public class SquadCommander{
         @Nullable Teamc focus;
         /** Цель фокуса выбрана автоосадой, а не игроком: её можно сменить на более важную. */
         boolean autoFocus;
+        boolean staged;
+        @Nullable Ambush ambush;
+        @Nullable Front front;
+        int inPosition, available;
         float advanceX, advanceY, fallX, fallY, lastLayout, lastStep, hp, maxHp;
         int laidOut, lost, healing;
 
@@ -83,8 +88,16 @@ public class SquadCommander{
             retreatAll = false;
             focus = null;
             autoFocus = false;
+            ambush = null;
+            front = null;
+            unstage();
             fallX = fallY = hp = maxHp = 0f;
             laidOut = lost = healing = 0;
+        }
+
+        void unstage(){
+            staged = false;
+            inPosition = available = 0;
         }
 
         int retreatPercent(){
@@ -127,6 +140,12 @@ public class SquadCommander{
     private static final float advanceStep = 8f * tilesize, fallStep = 12f * tilesize, enemyRadius = 32f * tilesize, contactRadius = 25f * tilesize, coreKeepOut = 15f * tilesize;
 
     private static boolean hooked, drawing, dragging;
+    private static boolean planning;
+    private static @Nullable Vec2 rally;
+    private static @Nullable Tool afterDraw;
+    private static @Nullable Team squadTeam;
+    private static boolean choosingGoal;
+    private static float endX, endY;
     private static Overlay overlay;
     private static Tool tool = Tool.draw;
     private static BaseDialog settingsDialog;
@@ -157,6 +176,11 @@ public class SquadCommander{
                 if(active()) disbandAll();
                 return;
             }
+            if(player == null || player.team() != squadTeam){
+                if(active()) disbandAll();
+                if(player == null) return;
+                squadTeam = player.team();
+            }
             if(hud == null) buildHud();
             if(hud.parent == null) Core.scene.add(hud);
 
@@ -167,6 +191,7 @@ public class SquadCommander{
                 if(Core.input.keyTap(Binding.squad_3)) select(2);
             }
             updateTools();
+            if(planning && !anySquad() && overlay == null) cancelSync();
             if(anySquad() && Time.time - lastCheck >= checkTicks){
                 lastCheck = Time.time;
                 rebuildHealLoad();
@@ -181,6 +206,7 @@ public class SquadCommander{
         });
 
         Events.on(WorldLoadEvent.class, e -> disbandAll());
+        Events.on(ResetEvent.class, e -> disbandAll());
     }
 
     private static Squad cur(){
@@ -198,7 +224,8 @@ public class SquadCommander{
 
     /** Кнопка панели: режим рисования линии, повторное нажатие - распустить текущий отряд. */
     public static void toggle(){
-        if(overlay != null) closeOverlay();
+        if(planning) cancelSync();
+        else if(overlay != null) closeOverlay();
         else if(cur().members.any()) disband();
         else openTool(Tool.draw);
     }
@@ -207,6 +234,7 @@ public class SquadCommander{
     private static void select(int index){
         current = index;
         if(cur().members.isEmpty()) openTool(Tool.draw);
+        else if(planning) openTool(Tool.sync);
         else closeOverlay();
     }
 
@@ -234,6 +262,9 @@ public class SquadCommander{
     }
 
     private static void disbandAll(){
+        planning = false;
+        lastCheck = 0f;
+        nextSend = 0L;
         for(Squad s : squads) s.clear();
         queue.clear();
         known.clear();
@@ -243,11 +274,14 @@ public class SquadCommander{
         closeOverlay();
     }
 
-    private static void dropOrders(Squad s){
+    static void dropOrders(Squad s){
         for(Member m : s.members) unqueue(m.id);
     }
 
     private static void closeOverlay(){
+        rally = null;
+        afterDraw = null;
+        choosingGoal = false;
         if(overlay != null){
             Overlay o = overlay;
             overlay = null;
@@ -281,6 +315,11 @@ public class SquadCommander{
         }
     }
 
+    /** A new order replaces the previous notice instead of drawing two labels at the same spot. */
+    private static void notice(String text){
+        ui.showInfoPopup(text, "morj-squad-order", 2.5f, Align.top, 136, 0, 0, 0);
+    }
+
     private static void finishLine(){
         drawing = false;
         if(draft.size < 4){
@@ -290,23 +329,29 @@ public class SquadCommander{
         Squad s = cur();
         Seq<Unit> units = pickUnits(s);
         if(units.isEmpty()){
-            ui.showInfoFade(Core.bundle.get("client.squad.nounits"));
+            notice(Core.bundle.get(planning || afterDraw != null ? "client.squad.sync.nounits" : "client.squad.nounits"));
             draft.clear();
+            if(planning) closeOverlay();
             return;
         }
+        Tool next = afterDraw;
+        clearDefense(s, false);
         s.line.clear();
         s.line.addAll(draft);
         s.fallX = s.fallY = 0f;
         draft.clear();
         form(s, units);
         closeOverlay();
-        ui.showInfoFade(Core.bundle.format("client.squad.formed", s.members.size));
+        if(planning) openTool(Tool.sync);
+        else if(next != null) openTool(next);
+        notice(Core.bundle.format("client.squad.formed", s.members.size));
     }
 
     private static void commitMove(){
         dragging = false;
         Squad s = cur();
         if(s.members.isEmpty()) return;
+        clearDefense(s, true);
         if(rotating){
             if(!Mathf.zero(previewAngle)) rotate(s, previewAngle);
         }else if(previewX != 0f || previewY != 0f){
@@ -320,9 +365,10 @@ public class SquadCommander{
         Vec2 m = Core.input.mouseWorld();
         Teamc t = targetAt(m.x, m.y);
         if(t == null){
-            ui.showInfoFade(Core.bundle.get("client.squad.notarget"));
+            notice(Core.bundle.get("client.squad.notarget"));
             return;
         }
+        clearDefense(cur(), true);
         setFocus(cur(), t, Core.input.keyDown(KeyCode.shiftLeft), false);
         closeOverlay();
     }
@@ -330,11 +376,244 @@ public class SquadCommander{
     private static void pickAdvance(){
         Vec2 m = Core.input.mouseWorld();
         Squad s = cur();
+        clearDefense(s, true);
         s.advanceX = m.x;
         s.advanceY = m.y;
         s.tactic = Tactic.advance;
         s.lastStep = -999f;
         closeOverlay();
+    }
+
+    // ---------- условный приказ и подвижная оборона ----------
+
+    public static boolean ambushActive(){
+        return cur().ambush != null || entering(Tool.ambush);
+    }
+
+    public static boolean frontActive(){
+        return cur().front != null || entering(Tool.front);
+    }
+
+    public static void toggleAmbush(){
+        toggleDefense(Tool.ambush);
+    }
+
+    public static void toggleFront(){
+        toggleDefense(Tool.front);
+    }
+
+    private static boolean entering(Tool mode){
+        return overlay != null && (tool == mode || afterDraw == mode);
+    }
+
+    private static void toggleDefense(Tool mode){
+        if(planning){
+            notice(Core.bundle.get("client.squad.defense.busy"));
+            return;
+        }
+        Squad s = cur();
+        if(entering(mode)){
+            closeOverlay();
+        }else if(mode == Tool.ambush ? s.ambush != null : s.front != null){
+            closeOverlay();
+            clearDefense(s, true);
+            notice(Core.bundle.format("client.squad.defense.cancel", current + 1));
+        }else if(s.members.isEmpty()){
+            openTool(Tool.draw);
+            afterDraw = mode;
+        }else{
+            openTool(mode);
+        }
+    }
+
+    private static void clearDefense(Squad s, boolean restoreLine){
+        boolean wasFront = s.front != null;
+        s.ambush = null;
+        s.front = null;
+        if(wasFront && restoreLine) layout(s, true);
+    }
+
+    private static void prepareDefense(Squad s){
+        clearDefense(s, false);
+        s.unstage();
+        s.retreatAll = false;
+        s.tactic = Tactic.hold;
+        s.fallX = s.fallY = 0f;
+        endFocus(s);
+    }
+
+    static void arm(Squad s, Ambush trap){
+        boolean wasFront = s.front != null;
+        prepareDefense(s);
+        if(wasFront) layout(s, true);
+        s.ambush = trap;
+        trap.crossed(); // seed visible positions only, no order until the next sample
+    }
+
+    static void guard(Squad s, Front area, float now){
+        prepareDefense(s);
+        s.front = area;
+        area.centerLine(s.line);
+        area.update(now);
+        layout(s, true);
+    }
+
+    static boolean defend(Squad s, float now){
+        if(s.staged || s.retreatAll || s.members.isEmpty()) return false;
+        if(s.front != null && s.front.update(now)) layout(s, !s.front.engaged);
+        if(s.ambush == null || !s.ambush.crossed()) return false;
+        s.advanceX = s.ambush.goalX;
+        s.advanceY = s.ambush.goalY;
+        s.ambush = null;
+        s.tactic = Tactic.advance;
+        // A nearby enemy normally pauses advance. An ambush must still take its first step.
+        stepForward(s, center(s, Tmp.v2));
+        for(Member m : s.members) if(holding(s, m)) order(m.id, m.slotX, m.slotY, null);
+        return true;
+    }
+
+    private static void finishDefense(float x, float y){
+        dragging = false;
+        if(cur().members.isEmpty() || world.tileWorld(x, y) == null) return;
+        float w = Math.abs(x - dragStartX), h = Math.abs(y - dragStartY);
+        if(tool == Tool.ambush){
+            if(Mathf.len(w, h) < 2f * tilesize){
+                notice(Core.bundle.get("client.squad.ambush.short"));
+                return;
+            }
+            endX = x;
+            endY = y;
+            choosingGoal = true;
+        }else{
+            if(Math.min(w, h) < 2f * tilesize || Math.max(w, h) < 5f * tilesize){
+                notice(Core.bundle.get("client.squad.front.small"));
+                return;
+            }
+            guard(cur(), new Front(dragStartX, dragStartY, x, y), Time.time);
+            closeOverlay();
+            notice(Core.bundle.format("client.squad.front.armed", current + 1));
+        }
+    }
+
+    /** Keep even ranged ranks inside the selected area. Avoid solid tiles for ground units. */
+    private static void fitFront(Rect area, Vec2 p, Unit u){
+        float inset = tilesize / 2f;
+        p.x = Mathf.clamp(p.x, area.x + inset, area.x + area.width - inset);
+        p.y = Mathf.clamp(p.y, area.y + inset, area.y + area.height - inset);
+        if(u.isFlying() || u.type.flying) return;
+        int tx = Math.round(p.x / tilesize), ty = Math.round(p.y / tilesize);
+        if(walkable(u, tx, ty)) return;
+        float best = Float.MAX_VALUE;
+        int bx = tx, by = ty;
+        for(int x = tx - 3; x <= tx + 3; x++){
+            for(int y = ty - 3; y <= ty + 3; y++){
+                float dst = Mathf.dst2(p.x, p.y, x * tilesize, y * tilesize);
+                if(dst < best && area.contains(x * tilesize, y * tilesize) && walkable(u, x, y)){
+                    best = dst;
+                    bx = x;
+                    by = y;
+                }
+            }
+        }
+        if(best < Float.MAX_VALUE) p.set(bx * tilesize, by * tilesize);
+    }
+
+    // ---------- синхронное наступление ----------
+
+    public static boolean syncActive(){
+        return planning;
+    }
+
+    public static void toggleSync(){
+        if(planning){
+            cancelSync();
+            return;
+        }
+        planning = true;
+        if(cur().members.isEmpty()){
+            for(Squad s : squads) if(s.members.any()){
+                current = s.index;
+                break;
+            }
+        }
+        select(current);
+    }
+
+    private static void cancelSync(){
+        for(Squad s : squads) s.unstage();
+        planning = false;
+        closeOverlay();
+    }
+
+    /** The first click is a preview. Only the second click orders the squad to assemble. */
+    private static void pickSync(float x, float y){
+        if(!planning || cur().members.isEmpty() || world.tileWorld(x, y) == null) return;
+        if(rally == null){
+            rally = new Vec2(x, y);
+            return;
+        }
+        if(rally.within(x, y, tilesize)){
+            notice(Core.bundle.get("client.squad.sync.tooClose"));
+            return;
+        }
+        stage(cur(), rally, x, y);
+        closeOverlay();
+        int staged = 0;
+        Squad next = null;
+        for(Squad s : squads){
+            if(s.staged) staged++;
+            else if(next == null && s.members.any()) next = s;
+        }
+        if(staged < 2 && next != null) select(next.index);
+    }
+
+    static void stage(Squad s, Vec2 start, float x, float y){
+        clearDefense(s, true);
+        s.staged = true;
+        s.tactic = Tactic.hold;
+        s.retreatAll = false;
+        s.fallX = s.fallY = 0f;
+        s.advanceX = x;
+        s.advanceY = y;
+        s.focus = null;
+        s.autoFocus = false;
+        s.focusIds.clear();
+        Vec2 c = center(s, Tmp.v2);
+        translate(s, start.x - c.x, start.y - c.y);
+        countReady(s);
+    }
+
+    private static boolean canLaunch(Squad[] groups){
+        int participating = 0;
+        for(Squad s : groups){
+            if(!s.staged) continue;
+            if(!ready(s)) return false;
+            participating++;
+        }
+        return participating >= 2;
+    }
+
+    /** Recheck all groups at click time before letting even the first one advance. */
+    static boolean launch(Squad[] groups){
+        for(Squad s : groups) if(s.staged) countReady(s);
+        if(!canLaunch(groups)) return false;
+        int max = 0;
+        for(Squad s : groups){
+            if(!s.staged) continue;
+            s.tactic = Tactic.advance;
+            stepForward(s, center(s, Tmp.v2));
+            max = Math.max(max, s.members.size);
+        }
+        // Interleave the first step so a large group cannot monopolize the rate-limited queue.
+        for(int i = 0; i < max; i++){
+            for(Squad s : groups){
+                if(!s.staged || i >= s.members.size) continue;
+                Member m = s.members.get(i);
+                if(holding(s, m)) order(m.id, m.slotX, m.slotY, null);
+            }
+        }
+        for(Squad s : groups) s.unstage();
+        return true;
     }
 
     static @Nullable Teamc targetAt(float x, float y){
@@ -359,15 +638,19 @@ public class SquadCommander{
 
     // ---------- формирование ----------
 
+    private static boolean selectable(Unit u){
+        return usable(u) && ((!planning && afterDraw == null) || !anySquadContains(u.id));
+    }
+
     private static Seq<Unit> pickUnits(Squad s){
         Seq<Unit> out = new Seq<>();
         for(Unit u : control.input.selectedUnits){
-            if(usable(u)) out.add(u);
+            if(selectable(u)) out.add(u);
         }
         if(out.isEmpty()){
             for(int i = 0; i < picked.size; i++){
                 Unit u = Groups.unit.getByID(picked.get(i));
-                if(usable(u)) out.add(u);
+                if(selectable(u)) out.add(u);
             }
         }
         //перерисовка линии без выделения оставляет прежний состав
@@ -380,7 +663,7 @@ public class SquadCommander{
         if(out.isEmpty()){
             Rect view = Core.camera.bounds(Tmp.r1);
             for(Unit u : player.team().data().units){
-                if(usable(u) && u.type.canAttack && view.contains(u.x, u.y)) out.add(u);
+                if(u.type.canAttack && view.contains(u.x, u.y) && selectable(u)) out.add(u);
             }
         }
         return out;
@@ -449,7 +732,7 @@ public class SquadCommander{
             if(n == 0) continue;
             float offset = shown++ * rankGap;
             Seq<Member> row = live.select(m -> m.rank == rank);
-            if(s.shape == Shape.ring) row.sort(m -> Angles.angle(c.x, c.y, m.ux, m.uy));
+            if(s.shape == Shape.ring && s.front == null) row.sort(m -> Angles.angle(c.x, c.y, m.ux, m.uy));
             else row.sort(m -> (m.ux - ax) * dx + (m.uy - ay) * dy);
 
             int quota = Math.min(n, Math.max(1, Math.round(maxSlots * n / (float)live.size)));
@@ -457,7 +740,13 @@ public class SquadCommander{
                 Member m = row.get(k);
                 int slot = k * quota / n;
                 float f = s.shape == Shape.ring ? slot / (float)quota : quota == 1 ? 0.5f : slot / (quota - 1f);
-                slotPoint(s, f, offset, fw, c, p);
+                if(s.front == null){
+                    slotPoint(s, f, offset, fw, c, p);
+                }else{
+                    s.front.point((slot + 0.5f) / quota, p);
+                    p.add(-fw.x * offset, -fw.y * offset);
+                    fitFront(s.front.area, p, Groups.unit.getByID(m.id));
+                }
                 boolean moved = Mathf.dst(m.slotX, m.slotY, p.x, p.y) > tilesize * 2f;
                 m.slotX = p.x;
                 m.slotY = p.y;
@@ -536,6 +825,11 @@ public class SquadCommander{
     }
 
     private static void translate(Squad s, float dx, float dy){
+        shiftLine(s, dx, dy);
+        for(Member m : s.members) if(holding(s, m)) order(m.id, m.slotX, m.slotY, null);
+    }
+
+    private static void shiftLine(Squad s, float dx, float dy){
         for(int i = 0; i < s.line.size; i += 2){
             s.line.items[i] += dx;
             s.line.items[i + 1] += dy;
@@ -543,7 +837,6 @@ public class SquadCommander{
         for(Member m : s.members){
             m.slotX += dx;
             m.slotY += dy;
-            if(holding(s, m)) order(m.id, m.slotX, m.slotY, null);
         }
     }
 
@@ -596,18 +889,23 @@ public class SquadCommander{
         s.healing = healing;
 
         if(s.members.isEmpty()){
-            ui.showInfoFade(Core.bundle.get("client.squad.gone"));
+            if(overlay != null && s == cur() && tool != Tool.draw) closeOverlay();
+            notice(Core.bundle.get("client.squad.gone"));
             s.clear();
             return;
         }
 
         if(s.focus != null && !targetAlive(s.focus)) endFocus(s);
-        siege(s);
+        if(!s.staged && s.ambush == null && s.front == null) siege(s);
 
         boolean changed = s.members.size != s.laidOut && Math.abs(s.members.size - s.laidOut) * 10 >= s.laidOut;
         if(changed && Time.time - s.lastLayout >= layoutCooldown && Core.settings.getBool("squad-closegaps", true)) layout(s, false);
 
-        if(s.tactic == Tactic.advance) advance(s);
+        if(s.staged) countReady(s);
+        else if(s.ambush != null || s.front != null){
+            if(defend(s, Time.time)) notice(Core.bundle.format("client.squad.ambush.triggered", s.index + 1));
+        }
+        else if(s.tactic == Tactic.advance) advance(s);
         else if(s.tactic == Tactic.cautious) cautious(s);
     }
 
@@ -619,23 +917,36 @@ public class SquadCommander{
         if(Time.time - s.lastStep < stepCooldown || s.retreatAll || s.focus != null) return;
         Vec2 c = center(s, new Vec2());
         if(enemyHp(c.x, c.y, contactRadius) > 0f) return;
-        int total = 0, ready = 0;
-        for(Member m : s.members){
-            if(m.state != State.hold) continue;
-            total++;
-            Unit u = Groups.unit.getByID(m.id);
-            if(u != null && u.within(m.slotX, m.slotY, tilesize * 8f)) ready++;
-        }
-        if(total == 0 || ready < total * 0.6f) return;
+        if(!countReady(s)) return;
+        stepForward(s, c);
+        for(Member m : s.members) if(holding(s, m)) order(m.id, m.slotX, m.slotY, null);
+        if(s.tactic == Tactic.hold) notice(Core.bundle.get("client.squad.arrived"));
+    }
 
+    private static boolean countReady(Squad s){
+        s.available = s.inPosition = 0;
+        for(Member m : s.members){
+            if(!holding(s, m)) continue;
+            Unit u = Groups.unit.getByID(m.id);
+            if(!usable(u)) continue;
+            s.available++;
+            if(u.within(m.slotX, m.slotY, tilesize * 8f)) s.inPosition++;
+        }
+        return ready(s);
+    }
+
+    private static boolean ready(Squad s){
+        return s.available > 0 && s.inPosition * 5 >= s.available * 3;
+    }
+
+    private static void stepForward(Squad s, Vec2 c){
         float dx = s.advanceX - c.x, dy = s.advanceY - c.y, dst = Mathf.len(dx, dy);
         s.lastStep = Time.time;
         if(dst <= advanceStep){
-            translate(s, dx, dy);
+            shiftLine(s, dx, dy);
             s.tactic = Tactic.hold;
-            ui.showInfoFade(Core.bundle.get("client.squad.arrived"));
         }else{
-            translate(s, dx / dst * advanceStep, dy / dst * advanceStep);
+            shiftLine(s, dx / dst * advanceStep, dy / dst * advanceStep);
         }
     }
 
@@ -723,7 +1034,7 @@ public class SquadCommander{
             order(m.id, target.getX(), target.getY(), target);
         }
         if(s.focusIds.isEmpty()){
-            if(!auto) ui.showInfoFade(Core.bundle.get("client.squad.nofocus"));
+            if(!auto) notice(Core.bundle.get("client.squad.nofocus"));
             return;
         }
         s.focus = target;
@@ -829,7 +1140,7 @@ public class SquadCommander{
             }
         }
         for(Squad s : squads){
-            if(s.members.isEmpty() || s.retreatAll) continue;
+            if(s.members.isEmpty() || s.retreatAll || s.staged || s.ambush != null || s.front != null) continue;
             boolean any = false;
             for(Member m : s.members){
                 Unit u = Groups.unit.getByID(m.id);
@@ -938,6 +1249,7 @@ public class SquadCommander{
     }
 
     private static void toggleRetreatAll(Squad s){
+        clearDefense(s, true);
         rebuildHealLoad();
         s.retreatAll = !s.retreatAll;
         float low = s.retreatPercent() / 100f;
@@ -1042,6 +1354,19 @@ public class SquadCommander{
         if(overlay != null && tool == Tool.draw && draft.size >= 4){
             drawPath(draft, 0f, 0f, 0f, Pal.accent, 0.8f, 3f * px);
         }
+        if(overlay != null && (tool == Tool.front || tool == Tool.ambush) && (dragging || choosingGoal)){
+            Vec2 m = Core.input.mouseWorld();
+            if(tool == Tool.front){
+                Lines.stroke(2f * px, Pal.heal);
+                Lines.rect(Math.min(m.x, dragStartX), Math.min(m.y, dragStartY), Math.abs(m.x - dragStartX), Math.abs(m.y - dragStartY));
+            }else{
+                drawWire(dragStartX, dragStartY, choosingGoal ? endX : m.x, choosingGoal ? endY : m.y, px);
+                if(choosingGoal){
+                    Vec2 c = center(cur(), Tmp.v2);
+                    drawRoute(c.x, c.y, m.x, m.y, Color.white, px);
+                }
+            }
+        }
         for(Squad s : squads){
             if(s.members.any()) drawSquad(s, px);
         }
@@ -1059,9 +1384,39 @@ public class SquadCommander{
         Lines.endLine();
     }
 
+    private static void drawWire(float ax, float ay, float bx, float by, float px){
+        Lines.stroke(2.5f * px, Pal.remove);
+        Lines.dashLine(ax, ay, bx, by, Mathf.clamp((int)(Mathf.dst(ax, ay, bx, by) / (8f * px)), 2, 120));
+        Lines.square(ax, ay, 4f * px, 45f);
+        Lines.square(bx, by, 4f * px, 45f);
+    }
+
+    private static void drawFront(Front front, float px){
+        Rect a = front.area;
+        float w = front.horizontal ? a.width / Front.sectors : a.width;
+        float h = front.horizontal ? a.height : a.height / Front.sectors;
+        for(int i = 0; i < Front.sectors; i++){
+            float x = a.x + (front.horizontal ? i * w : 0f);
+            float y = a.y + (front.horizontal ? 0f : i * h);
+            Draw.color(Pal.remove, 0.25f * front.pressure[i]);
+            Fill.crect(x, y, w, h);
+            Lines.stroke(px, Tmp.c1.set(Pal.heal).a(0.35f));
+            Lines.rect(x, y, w, h);
+        }
+        Lines.stroke(2f * px, Pal.heal);
+        Lines.rect(a.x, a.y, a.width, a.height);
+    }
+
     private static void drawSquad(Squad s, float px){
         boolean selected = s == cur();
         Color main = selected ? Pal.accent : Color.lightGray;
+        if(s.front != null) drawFront(s.front, px);
+        if(s.ambush != null){
+            var a = s.ambush;
+            drawWire(a.ax, a.ay, a.bx, a.by, px);
+            Vec2 c = center(s, Tmp.v2);
+            drawRoute(c.x, c.y, a.goalX, a.goalY, Pal.remove, px);
+        }
         if(s.line.size >= 4){
             drawPath(s.line, 0f, 0f, 0f, main, s.shape == Shape.line ? 0.8f : 0.3f, 3f * px);
             if(selected && overlay != null && tool == Tool.move && dragging){
@@ -1091,11 +1446,28 @@ public class SquadCommander{
             Lines.stroke(2f * px, Tmp.c1.set(Pal.accent).a(0.8f));
             Lines.poly(s.advanceX, s.advanceY, 3, 9f);
         }
+        if(s.staged){
+            Vec2 c = center(s, Tmp.v2);
+            drawRoute(c.x, c.y, s.advanceX, s.advanceY, ready(s) ? Pal.heal : Pal.accent, px);
+            Drawf.text(String.valueOf(s.index + 1), s.advanceX, s.advanceY + 16f * px, Color.white, px * 3f);
+        }
+        if(selected && rally != null){
+            Vec2 m = Core.input.mouseWorld();
+            drawRoute(rally.x, rally.y, m.x, m.y, Color.white, px);
+        }
         Draw.color();
 
         if(s.line.size >= 2){
             Drawf.text(Core.bundle.format("client.squad.label", s.index + 1, s.members.size, s.healing), s.line.items[0], s.line.items[1] + 16f * px, Color.white, px * 3f);
         }
+    }
+
+    private static void drawRoute(float x, float y, float tx, float ty, Color color, float px){
+        float distance = Mathf.dst(x, y, tx, ty);
+        Lines.stroke(2f * px, Tmp.c1.set(color).a(0.9f));
+        Lines.circle(x, y, 6f * px);
+        Lines.dashLine(x, y, tx, ty, Mathf.clamp((int)(distance / (10f * px)), 2, 120));
+        Drawf.arrow(x, y, tx, ty, distance, 7f * px, color);
     }
 
     // ---------- панель состояния ----------
@@ -1105,11 +1477,46 @@ public class SquadCommander{
         hud.setFillParent(true);
         hud.touchable = Touchable.childrenOnly;
         hud.right();
-        hud.visible(() -> state.isGame() && anySquad() && ui.hudfrag.shown);
+        hud.visible(() -> state.isGame() && (anySquad() || planning) && ui.hudfrag.shown);
 
         Table p = new Table(Styles.black6);
         p.margin(6f);
         p.touchable = Touchable.enabled;
+        p.collapser(SquadCommander::buildControls, () -> !planning).row();
+        p.collapser(SquadCommander::buildSyncHud, () -> planning).row();
+
+        hud.add(p).padRight(4f);
+        Core.scene.add(hud);
+    }
+
+    private static void buildSyncHud(Table p){
+        p.defaults().pad(2f);
+        p.add("@client.squad.sync.title").color(Pal.accent).colspan(2).row();
+        p.add("@client.squad.sync.ready").color(Color.lightGray).colspan(2).row();
+        for(Squad s : squads){
+            String name = Core.bundle.format("client.squad.set.title", s.index + 1);
+            TextButton b = p.button("", Styles.flatTogglet, () -> select(s.index)).width(200f).height(36f).get();
+            b.update(() -> {
+                b.setChecked(s == cur());
+                String status = s.staged ? (ready(s) ? "[lime]" : "[accent]") + s.inPosition + "/" + s.available :
+                    Core.bundle.get(s.members.isEmpty() ? "client.squad.sync.create" : "client.squad.sync.assign");
+                b.setText(name + "   " + status);
+            });
+            p.button(Icon.cancelSmall, Styles.clearNonei, () -> {
+                s.unstage();
+                if(s == cur()) closeOverlay();
+            }).size(34f).disabled(button -> !s.staged).tooltip(Core.bundle.get("client.squad.sync.remove")).row();
+        }
+        p.button("@client.squad.sync.launch", Styles.flatt, () -> {
+            if(overlay == null && launch(squads)){
+                planning = false;
+                notice(Core.bundle.get("client.squad.sync.launched"));
+            }
+        }).growX().height(38f).colspan(2).disabled(b -> overlay != null || !canLaunch(squads)).row();
+        p.button("@cancel", Styles.flatt, SquadCommander::cancelSync).growX().height(32f).colspan(2);
+    }
+
+    private static void buildControls(Table p){
         p.defaults().pad(2f);
 
         p.table(row -> {
@@ -1133,11 +1540,14 @@ public class SquadCommander{
             s.shape = Shape.values()[(s.shape.ordinal() + 1) % Shape.values().length];
             layout(s, true);
         }).growX().height(34f).get();
-        shape.update(() -> shape.setText(Core.bundle.get("client.squad.shape." + cur().shape.name())));
+        shape.update(() -> {
+            shape.setDisabled(cur().front != null);
+            shape.setText(Core.bundle.get("client.squad.shape." + (cur().front == null ? cur().shape : Shape.line).name()));
+        });
         p.row();
 
         p.table(row -> {
-            row.defaults().pad(1f).size(72f, 34f);
+            row.defaults().pad(1f).size(78f, 34f);
             tactic(row, Tactic.hold);
             tactic(row, Tactic.advance);
             tactic(row, Tactic.cautious);
@@ -1161,8 +1571,12 @@ public class SquadCommander{
             action(row, Icon.trashSmall, "client.squad.btn.disband", SquadCommander::disband);
         }).row();
 
-        hud.add(p).padRight(4f);
-        Core.scene.add(hud);
+        p.table(row -> {
+            row.defaults().pad(1f).size(109f, 34f);
+            row.button("@client.squad.ambush", Styles.flatTogglet, SquadCommander::toggleAmbush).checked(b -> ambushActive());
+            row.button("@client.squad.front", Styles.flatTogglet, SquadCommander::toggleFront).checked(b -> frontActive());
+        }).growX().row();
+        p.button("@client.squad.sync.title", Styles.flatt, SquadCommander::toggleSync).growX().height(34f);
     }
 
     private static float fraction(){
@@ -1176,12 +1590,16 @@ public class SquadCommander{
             if(t == Tactic.advance){
                 openTool(Tool.advance);
             }else{
+                closeOverlay();
+                clearDefense(s, true);
                 s.tactic = t;
                 s.fallX = s.fallY = 0f;
                 s.lastStep = -999f;
             }
         }).get();
-        b.update(() -> b.setChecked(overlay != null && tool == Tool.advance ? t == Tactic.advance : cur().tactic == t));
+        b.getLabel().setFontScale(0.7f);
+        b.update(() -> b.setChecked(overlay != null && tool == Tool.advance ? t == Tactic.advance :
+            cur().ambush == null && cur().front == null && cur().tactic == t));
     }
 
     private static void action(Table row, arc.scene.style.Drawable icon, String tip, Runnable run){
@@ -1241,6 +1659,11 @@ public class SquadCommander{
             panel.margin(8f);
             panel.touchable = Touchable.enabled;
             panel.label(() -> {
+                if(tool == Tool.ambush) return Core.bundle.format(choosingGoal ? "client.squad.ambush.goal" : "client.squad.ambush.line", current + 1);
+                if(tool == Tool.front) return Core.bundle.format("client.squad.front.area", current + 1);
+                if(afterDraw != null) return Core.bundle.format("client.squad.sync.draw", current + 1);
+                if(tool == Tool.sync) return Core.bundle.format(rally == null ? "client.squad.sync.rally" : "client.squad.sync.goal", current + 1);
+                if(planning && tool == Tool.draw) return Core.bundle.format("client.squad.sync.draw", current + 1);
                 String hint = Core.bundle.get("client.squad.hint" + (tool == Tool.draw ? "" : "." + tool.name()));
                 if(tool != Tool.draw) return hint;
                 int sel = 0;
@@ -1255,7 +1678,7 @@ public class SquadCommander{
             addListener(new InputListener(){
                 @Override
                 public boolean touchDown(InputEvent event, float x, float y, int pointer, KeyCode button){
-                    if(event.targetActor != Overlay.this) return false;
+                    if(event.targetActor != Overlay.this || overlay != Overlay.this) return false;
                     if(tool == Tool.move){
                         if(button != KeyCode.mouseLeft && button != KeyCode.mouseRight) return false;
                         Vec2 m = Core.input.mouseWorld();
@@ -1267,15 +1690,30 @@ public class SquadCommander{
                         return true;
                     }
                     if(button == KeyCode.mouseRight){
-                        Core.app.post(SquadCommander::closeOverlay);
+                        closeOverlay();
                     }else if(button == KeyCode.mouseLeft){
-                        if(tool == Tool.draw){
+                        if(tool == Tool.ambush || tool == Tool.front){
+                            Vec2 m = Core.input.mouseWorld();
+                            if(world.tileWorld(m.x, m.y) == null) return false;
+                            if(choosingGoal){
+                                arm(cur(), new Ambush(dragStartX, dragStartY, endX, endY, m.x, m.y));
+                                closeOverlay();
+                                notice(Core.bundle.format("client.squad.ambush.armed", current + 1));
+                            }else{
+                                dragStartX = m.x;
+                                dragStartY = m.y;
+                                dragging = true;
+                            }
+                        }else if(tool == Tool.draw){
                             draft.clear();
                             drawing = true;
                         }else if(tool == Tool.focus){
                             Core.app.post(SquadCommander::pickFocus);
                         }else if(tool == Tool.advance){
                             Core.app.post(SquadCommander::pickAdvance);
+                        }else if(tool == Tool.sync){
+                            Vec2 m = Core.input.mouseWorld();
+                            pickSync(m.x, m.y);
                         }
                     }
                     return true;
@@ -1283,7 +1721,11 @@ public class SquadCommander{
 
                 @Override
                 public void touchUp(InputEvent event, float x, float y, int pointer, KeyCode button){
-                    if(tool == Tool.move){
+                    if(overlay != Overlay.this) return;
+                    if((tool == Tool.ambush || tool == Tool.front) && dragging && button == KeyCode.mouseLeft){
+                        Vec2 m = Core.input.mouseWorld();
+                        finishDefense(m.x, m.y);
+                    }else if(tool == Tool.move){
                         if(dragging) Core.app.post(SquadCommander::commitMove);
                     }else if(button == KeyCode.mouseLeft && drawing){
                         Core.app.post(SquadCommander::finishLine);

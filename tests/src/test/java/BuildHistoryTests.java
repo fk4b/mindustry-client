@@ -8,6 +8,9 @@ import mindustry.client.utils.*;
 import mindustry.content.*;
 import mindustry.entities.units.*;
 import mindustry.game.*;
+import mindustry.gen.Unit;
+import mindustry.world.Build;
+import mindustry.world.blocks.ConstructBlock;
 import org.junit.jupiter.api.*;
 import java.util.concurrent.LinkedBlockingDeque;
 
@@ -50,7 +53,7 @@ class BuildHistoryTests{
     }
 
     @Test
-    void completedAndUnrelatedPlansAreUntouched(){
+    void matchingBlockWithoutBuildEventsAndUnrelatedPlansAreUntouched(){
         input.drag(2, 2, 5, 2);
         var queue = player.unit().plans;
         queue.removeFirst();
@@ -62,6 +65,173 @@ class BuildHistoryTests{
         assertSame(Blocks.conveyor, world.tile(2, 2).block());
         assertEquals(1, queue.size);
         assertSame(manual, queue.first());
+    }
+
+    private BuildPlan beginNext(Unit builder){
+        var plan = player.unit().plans.first();
+        Build.beginPlace(builder, plan.block, player.team(), plan.x, plan.y, plan.rotation, null);
+        assertTrue(plan.build() instanceof ConstructBlock.ConstructBuild);
+        return plan;
+    }
+
+    private void finish(BuildPlan plan, Unit builder){
+        // A non-null config avoids the local config lookup, which needs a graphical Control.
+        ConstructBlock.constructFinish(plan.tile(), plan.block, builder, (byte)plan.rotation, player.team(), 0);
+        assertSame(plan.block, plan.tile().block());
+    }
+
+    @Test
+    void undoLineIncludesAssistedCompletedAndInProgressBlocks(){
+        input.drag(2, 2, 5, 2);
+        var completed = beginNext(player.unit());
+        finish(completed, UnitTypes.alpha.create(player.team()));
+        player.unit().validatePlans();
+        var started = beginNext(player.unit());
+        var queue = player.unit().plans;
+
+        assertEquals(4, input.undoBuildPlacement());
+        assertEquals(2, queue.size);
+        assertNotNull(queue.find(p -> p.breaking && p.samePos(completed)));
+        assertNotNull(queue.find(p -> p.breaking && p.samePos(started)));
+        assertSame(Blocks.conveyor, completed.tile().block());
+        assertTrue(started.build() instanceof ConstructBlock.ConstructBuild);
+        assertEquals(2, input.playerPlanTree.totalObjects);
+        assertEquals(0, input.undoBuildPlacement());
+    }
+
+    @Test
+    void finishingSomeoneElsesBuildDoesNotClaimIt(){
+        input.flushPlans(Seq.with(new BuildPlan(4, 4, 0, Blocks.conveyor)));
+        finish(beginNext(UnitTypes.alpha.create(player.team())), player.unit());
+        player.unit().validatePlans();
+        assertEquals(0, input.undoBuildPlacement());
+        assertTrue(player.unit().plans.isEmpty());
+    }
+
+    @Test
+    void completedMultiblockQueuesOneBreakThatSurvivesDeconstructionStart(){
+        input.flushPlans(Seq.with(new BuildPlan(6, 6, 0, Blocks.copperWallLarge)));
+        var plan = beginNext(player.unit());
+        finish(plan, player.unit());
+        // Undo before the next tick removes the completed placement from the queue.
+        assertEquals(1, input.undoBuildPlacement());
+        var queue = player.unit().plans;
+        assertEquals(1, queue.size);
+        var removal = queue.first();
+        assertTrue(removal.breaking && removal.samePos(plan));
+        Build.beginBreak(player.unit(), player.team(), plan.x, plan.y);
+        assertTrue(plan.build() instanceof ConstructBlock.ConstructBuild);
+        player.unit().validatePlans();
+        assertSame(removal, queue.first());
+    }
+
+    @Test
+    void queuedUndoDoesNotBreakAnIdenticalReplacement(){
+        input.flushPlans(Seq.with(new BuildPlan(4, 4, 0, Blocks.conveyor)));
+        var plan = beginNext(player.unit());
+        finish(plan, player.unit());
+        player.unit().validatePlans();
+        assertEquals(1, input.undoBuildPlacement());
+        assertTrue(player.unit().plans.first().breaking);
+        plan.tile().setBlock(plan.block, player.team(), plan.rotation);
+        player.unit().validatePlans();
+        assertTrue(player.unit().plans.isEmpty());
+    }
+
+    @Test
+    void resetForgetsCompletedPlacements(){
+        input.flushPlans(Seq.with(new BuildPlan(4, 4, 0, Blocks.conveyor)));
+        finish(beginNext(player.unit()), player.unit());
+        player.unit().validatePlans();
+        input.reset();
+        assertEquals(0, input.undoBuildPlacement());
+        assertTrue(player.unit().plans.isEmpty());
+    }
+
+    @Test
+    void builderDismantlesOnlyTheLastCompletedSchematic(){
+        state.rules.infiniteResources = state.rules.instantBuild = true;
+        var unit = player.unit();
+        unit.updateBuilding(true);
+        input.flushPlans(Seq.with(new BuildPlan(2, 2, 0, Blocks.conveyor, 0)));
+        unit.updateBuildLogic();
+        unit.validatePlans();
+        input.flushPlans(Seq.with(new BuildPlan(5, 5, 1, Blocks.conveyor, 0), new BuildPlan(5, 6, 0, Blocks.router, 0)));
+        unit.updateBuildLogic();
+        unit.validatePlans();
+        assertTrue(unit.plans.isEmpty());
+        assertSame(Blocks.conveyor, world.tile(5, 5).block());
+        assertSame(Blocks.router, world.tile(5, 6).block());
+
+        assertEquals(2, input.undoBuildPlacement());
+        unit.updateBuildLogic();
+        unit.validatePlans();
+        assertTrue(unit.plans.isEmpty());
+        assertSame(Blocks.air, world.tile(5, 5).block());
+        assertSame(Blocks.air, world.tile(5, 6).block());
+        assertSame(Blocks.conveyor, world.tile(2, 2).block());
+        assertEquals(1, input.undoBuildPlacement());
+    }
+
+    @Test
+    void upgradeDoesNotDemolishEitherTheUpgradeOrAnEarlierBuild(){
+        input.flushPlans(Seq.with(new BuildPlan(2, 2, 0, Blocks.conveyor)));
+        finish(beginNext(player.unit()), player.unit());
+        player.unit().validatePlans();
+        world.tile(4, 4).setBlock(Blocks.conveyor, player.team());
+        input.flushPlans(Seq.with(new BuildPlan(4, 4, 0, Blocks.titaniumConveyor)));
+        finish(beginNext(player.unit()), player.unit());
+        player.unit().validatePlans();
+        assertEquals(0, input.undoBuildPlacement());
+        assertTrue(player.unit().plans.isEmpty());
+        assertEquals(1, input.undoBuildPlacement());
+        assertEquals(2, player.unit().plans.first().x);
+    }
+
+    @Test
+    void staleTargetBeforeValidationLeavesNoCachedOrder(){
+        input.flushPlans(Seq.with(new BuildPlan(4, 4, 0, Blocks.conveyor)));
+        var plan = beginNext(player.unit());
+        finish(plan, player.unit());
+        input.lastPlans.addLast(plan);
+        plan.tile().setBlock(plan.block, player.team(), plan.rotation);
+        assertEquals(0, input.undoBuildPlacement());
+        assertTrue(player.unit().plans.isEmpty());
+        assertTrue(input.lastPlans.isEmpty());
+        assertEquals(0, input.playerPlanTree.totalObjects);
+    }
+
+    @Test
+    void turretTrackingDoesNotInvalidateUndo(){
+        input.flushPlans(Seq.with(new BuildPlan(4, 4, 0, Blocks.duo)));
+        var plan = beginNext(player.unit());
+        finish(plan, player.unit());
+        player.unit().validatePlans();
+        plan.build().rotation = 1;
+        assertEquals(1, input.undoBuildPlacement());
+        plan.build().rotation = 2;
+        player.unit().validatePlans();
+        assertTrue(player.unit().plans.first().breaking);
+    }
+
+    @Test
+    void avoidRotatedTargetsAndOverlappingActiveOrFrozenOrders(){
+        input.flushPlans(Seq.with(new BuildPlan(2, 2, 0, Blocks.conveyor),
+            new BuildPlan(4, 4, 0, Blocks.conveyor), new BuildPlan(6, 6, 0, Blocks.copperWallLarge)));
+        for(int i = 0; i < 3; i++){
+            finish(beginNext(player.unit()), player.unit());
+            player.unit().validatePlans();
+        }
+        world.tile(2, 2).build.rotation = 1;
+        var manualBreak = new BuildPlan(4, 4);
+        player.unit().plans.addLast(manualBreak);
+        var frozen = new BuildPlan(7, 7, 0, Blocks.copperWall);
+        ClientVars.frozenPlans.add(frozen);
+
+        assertEquals(0, input.undoBuildPlacement());
+        assertEquals(1, player.unit().plans.size);
+        assertSame(manualBreak, player.unit().plans.first());
+        assertSame(frozen, ClientVars.frozenPlans.first());
     }
 
     @Test

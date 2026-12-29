@@ -9,6 +9,8 @@ import mindustry.content.*;
 import mindustry.game.*;
 import mindustry.gen.*;
 import mindustry.world.*;
+import mindustry.world.blocks.ConstructBlock.*;
+import mindustry.world.blocks.defense.turrets.Turret.TurretBuild;
 
 import static mindustry.Vars.*;
 
@@ -20,6 +22,8 @@ public class BuildPlan implements Position, Pool.Poolable, QuadTreeObject{
     public @Nullable Block block;
     /** Whether this is a break plan.*/
     public boolean breaking;
+    /** Local undo orders expire if another building takes the target's place. */
+    public transient @Nullable BreakTarget breakTarget;
     /** Config int. Not used unless hasConfig is true. */
     public Object config;
     /** Whether the config is to be sent to the server */
@@ -44,6 +48,7 @@ public class BuildPlan implements Position, Pool.Poolable, QuadTreeObject{
     @Override
     public void reset() {
         config = null;
+        breakTarget = null;
         configLocal = false;
         progress = 0;
         initialized = false;
@@ -82,6 +87,23 @@ public class BuildPlan implements Position, Pool.Poolable, QuadTreeObject{
 
     public BuildPlan(){
 
+    }
+
+    public record BreakTarget(int pos, int id, Team team, int rotation){
+        public BreakTarget(Building build){
+            // A turret mirrors its aim into Building.rotation while tracking enemies.
+            this(build.pos(), build.id, build.team, build instanceof TurretBuild ? -1 : build.rotation);
+        }
+
+        public boolean matches(Tile tile, Team builderTeam){
+            if(tile == null || tile.pos() != pos || team != builderTeam) return false;
+            Building build = tile.build;
+            if(build == null || build.tile != tile || build.team != team || build.dead || (rotation >= 0 && build.rotation != rotation)) return false;
+            if(build.id == id) return true;
+            // beginBreak replaces the target with a scaffold until deconstruction finishes.
+            return build instanceof ConstructBuild cb && cb.previous == cb.current && cb.prevBuild != null
+                && cb.prevBuild.size == 1 && cb.prevBuild.first().id == id;
+        }
     }
 
     public boolean placeable(Team team){
@@ -135,6 +157,7 @@ public class BuildPlan implements Position, Pool.Poolable, QuadTreeObject{
         copy.rotation = rotation;
         copy.block = block;
         copy.breaking = breaking;
+        copy.breakTarget = breakTarget;
         copy.config = config;
         copy.progress = progress;
         copy.initialized = initialized;
@@ -148,6 +171,7 @@ public class BuildPlan implements Position, Pool.Poolable, QuadTreeObject{
     }
 
     public BuildPlan set(int x, int y, int rotation, Block block){
+        breakTarget = null;
         this.x = x;
         this.y = y;
         this.rotation = rotation;
@@ -158,6 +182,7 @@ public class BuildPlan implements Position, Pool.Poolable, QuadTreeObject{
     }
 
     public BuildPlan set(int x, int y, int rotation, Block block, Object config){
+        breakTarget = null;
         this.x = x;
         this.y = y;
         if(block != null) this.rotation = block.planRotation(rotation);
@@ -169,6 +194,7 @@ public class BuildPlan implements Position, Pool.Poolable, QuadTreeObject{
     }
 
     public BuildPlan set(int x, int y){
+        breakTarget = null;
         this.x = x;
         this.y = y;
         this.rotation = -1;

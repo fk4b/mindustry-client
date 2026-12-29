@@ -985,10 +985,14 @@ public class PlacementFragment{
         return null;
     }
 
+    private Seq<BuildPlan> schematicCostPlans(){
+        return control.input instanceof DesktopInput desktop ? desktop.schematicCostPlans() : control.input.selectPlans;
+    }
+
     private boolean schemMissingVisible(){
         if(player == null || state == null || state.rules == null) return false;
         if(state.rules.infiniteResources || state.rules.isInfiniteResources(player.team())) return false;
-        return control != null && control.input != null && control.input.selectPlans.any();
+        return control != null && control.input != null && schematicCostPlans().any();
     }
 
     private ItemSeq schemRequirements(){
@@ -996,7 +1000,7 @@ public class PlacementFragment{
         if(schemReqTmp == null || schemReqTmp.values.length != content.items().size) schemReqTmp = new ItemSeq();
         schemReqTmp.clear();
         if(control == null || control.input == null) return schemReqTmp;
-        for(BuildPlan p : control.input.selectPlans){
+        for(BuildPlan p : schematicCostPlans()){
             if(p == null || p.breaking || p.block == null) continue;
             for(ItemStack s : p.block.requirements){
                 schemReqTmp.add(s.item, s.amount);
@@ -1010,7 +1014,7 @@ public class PlacementFragment{
         ItemSeq req = schemRequirements();
         float mul = state.rules.buildCostMultiplier;
         var have = player.team() != null ? player.team().items() : null;
-        int h = control.input.selectPlans.size * 31;
+        int h = schematicCostPlans().size * 31;
         for(Item item : content.items()){
             int need = Math.round(req.get(item) * mul);
             if(need <= 0) continue;

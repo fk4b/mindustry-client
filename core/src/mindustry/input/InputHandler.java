@@ -175,6 +175,10 @@ public abstract class InputHandler implements InputProcessor, GestureListener{
 
         createPlanLists();
 
+        Events.on(BlockBuildBeginEventBefore.class, buildHistory::beforeBuild);
+        Events.on(BlockBuildBeginEvent.class, buildHistory::buildBegan);
+        Events.on(BlockBuildEndEvent.class, buildHistory::buildEnded);
+
         Events.on(UnitDestroyEvent.class, e -> {
             if(e.unit != null && e.unit.isPlayer() && e.unit.getPlayer().isLocal() && e.unit.type.weapons.contains(w -> w.bullet.killShooter)){
                 player.shooting = false;
@@ -2116,7 +2120,13 @@ public abstract class InputHandler implements InputProcessor, GestureListener{
             }
 
             if (plan.breaking) {
-                tryBreakBlock(plan.x, plan.y, freeze);
+                if(plan.breakTarget == null){
+                    tryBreakBlock(plan.x, plan.y, freeze);
+                }else if(plan.breakTarget.matches(plan.tile(), player.team()) && validBreak(plan.x, plan.y) && player.isBuilder()){
+                    // Keep the original target when unfreezing an undo order.
+                    if(freeze) frozenPlans.add(plan.copy());
+                    else player.unit().addBuild(plan.copy());
+                }
                 continue;
             }
 
@@ -2216,14 +2226,19 @@ public abstract class InputHandler implements InputProcessor, GestureListener{
     }
 
     public int undoBuildPlacement(){
-        int count = buildHistory.undo();
-        if(count > 0){
+        return undoPlacement().total();
+    }
+
+    BuildHistory.Result undoPlacement(){
+        int previousSize = player == null || player.dead() ? 0 : player.unit().plans.size;
+        var result = buildHistory.undo();
+        if(result.total() > 0 || previousSize > 0 && previousSize != player.unit().plans.size){
             lastPlans.clear();
             playerPlanTree.clear();
             player.unit().plans.each(playerPlanTree::insert);
             player.unit().plans.each(lastPlans::addLast);
         }
-        return count;
+        return result;
     }
 
     protected void drawOverPlan(BuildPlan plan){

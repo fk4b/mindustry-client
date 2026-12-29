@@ -28,6 +28,10 @@ public class PerformanceMode{
         //оверлеи клиента
         new Object[]{"damagepopups", false, true},
         new Object[]{"transportscan", false, false},
+        new Object[]{"turretreadiness", false, false},
+        new Object[]{"defensereplay", false, true},
+        new Object[]{"damageheatmap", false, false},
+        new Object[]{"emergencycamera", false, false},
         new Object[]{"corechart", false, true},
         new Object[]{"procstatus", false, true},
         new Object[]{"procref", false, true},

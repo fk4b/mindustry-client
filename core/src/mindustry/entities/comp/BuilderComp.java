@@ -62,7 +62,8 @@ abstract class BuilderComp implements Posc, Statusc, Teamc, Rotc{
                 BuildPlan plan = it.next();
                 Tile tile = world.tile(plan.x, plan.y);
                 boolean isSameDerelict = (tile != null && tile.build != null && tile.block() == plan.block && tile.build.tileX() == plan.x && tile.build.tileY() == plan.y && tile.team() == Team.derelict);
-                if(tile == null || (plan.breaking && tile.block() == Blocks.air) || (!plan.breaking && ((tile.build != null && tile.build.rotation == plan.rotation && !isSameDerelict) || !plan.block.rotate) &&
+                if(tile == null || (plan.breaking && (tile.block() == Blocks.air || plan.breakTarget != null && !plan.breakTarget.matches(tile, team))) ||
+                    (!plan.breaking && ((tile.build != null && tile.build.rotation == plan.rotation && !isSameDerelict) || !plan.block.rotate) &&
                     //the block must be the same, but not derelict and the same
                     ((tile.block() == plan.block && !isSameDerelict) ||
                         //same floor or overlay

@@ -20,6 +20,7 @@ public final class DamageNumbers{
     private DamageNumbers(){}
 
     public static void hit(Entityc entity, float amount, boolean heal, float maxHealth){
+        if(!headless && !heal && entity instanceof Building build) mindustry.client.fallen.DamageHeatmap.hit(build, amount);
         if(headless || entity == null || amount <= 0.05f || Float.isNaN(amount)) return;
         if(!state.isGame()) return;
         if(!(entity instanceof Posc pos)) return;

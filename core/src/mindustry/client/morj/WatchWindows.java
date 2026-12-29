@@ -13,9 +13,15 @@ import arc.struct.*;
 import arc.util.*;
 import mindustry.core.World;
 import mindustry.game.EventType.*;
+import mindustry.game.Team;
 import mindustry.gen.*;
+import mindustry.graphics.Pal;
 import mindustry.ui.*;
 import mindustry.ui.dialogs.*;
+import mindustry.world.Block;
+import mindustry.world.blocks.defense.BaseShield;
+import mindustry.world.blocks.power.PowerGenerator;
+import mindustry.world.meta.BlockFlag;
 
 import java.util.Locale;
 
@@ -24,29 +30,41 @@ import static mindustry.Vars.*;
 public final class WatchWindows{
     private static final int maxWindows = 3, textureWidth = 480, textureHeight = 270;
     private static final Seq<WatchWindow> windows = new Seq<>();
+    private static final Alerts alerts = new Alerts();
+    private static @Nullable WatchWindow emergency;
     private static int nextWindow;
 
     static{
         Events.on(WorldLoadEvent.class, e -> closeAll());
         Events.on(ResetEvent.class, e -> closeAll());
         Events.on(DisposeEvent.class, e -> closeAll());
+        Events.on(BlockDestroyEvent.class, e -> {
+            Team team = observer();
+            if(team != null && e.tile.build != null) alerts.offer(e.tile.build, team, state.tick);
+        });
     }
 
     private WatchWindows(){}
 
     public static void open(){
         if(!state.isGame() || world.width() == 0) return;
+        // A temporary view can borrow a free slot, but a manual view always takes priority.
+        if(windows.size >= maxWindows && emergency != null) emergency.close();
         if(windows.size >= maxWindows){
             ui.showInfoFade(Core.bundle.get("client.watch.limit"));
             return;
         }
+        open(null);
+    }
 
+    private static void open(@Nullable Alert alert){
         int slot = 0;
         for(; slot < maxWindows; slot++){
             int candidate = slot;
             if(!windows.contains(window -> window.slot == candidate)) break;
         }
-        var window = new WatchWindow(slot);
+        var window = new WatchWindow(slot, alert);
+        if(alert != null) emergency = window;
         windows.add(window);
         ui.hudGroup.addChild(window);
         window.pack();
@@ -58,6 +76,12 @@ public final class WatchWindows{
     }
 
     public static void renderNext(){
+        if(emergency != null || alerts.owner != null){
+            Team viewer = observer();
+            if(emergency != null && (viewer != emergency.alert.team || emergency.alert.expired(state.tick))) emergency.close();
+            var alert = alerts.take(viewer, state.tick, windows.size < maxWindows && ui.hudfrag.shown && world.width() > 0);
+            if(alert != null) open(alert);
+        }
         if(windows.isEmpty() || !ui.hudfrag.shown || world.width() == 0) return;
         // Independent limits per view. A slow main frame never causes a burst of catch-up renders.
         int fps = Core.settings.getInt("watchfps", 15);
@@ -69,6 +93,66 @@ public final class WatchWindows{
                 window.capture();
                 break;
             }
+        }
+    }
+
+    private static @Nullable Team observer(){
+        return !headless && player != null && state.isGame() && Core.settings.getBool("emergencycamera", false)
+            ? player.team() : null;
+    }
+
+    record Alert(Team team, Block block, float x, float y, double tick){
+        static final int seconds = 10;
+
+        boolean expired(double now){
+            return now < tick || now - tick >= seconds * 60;
+        }
+    }
+
+    /** Keep only the most important loss in one frame. Never replay a backlog of alerts. */
+    static final class Alerts{
+        private static final int cooldown = 20 * 60;
+        private @Nullable Team owner;
+        private @Nullable Alert pending;
+        private double next;
+
+        void clear(){
+            pending = null;
+            owner = null;
+            next = 0;
+        }
+
+        void offer(Building build, Team viewer, double now){
+            if(build.team != viewer) return;
+            if(owner != viewer) clear();
+            if(now < next) return;
+            int rank = priority(build.block);
+            if(rank <= 0 || pending != null && rank <= priority(pending.block)) return;
+            owner = viewer;
+            // The building will be gone by the time the renderer can safely create the view.
+            pending = new Alert(viewer, build.block, build.x, build.y, now);
+        }
+
+        private int priority(Block block){
+            var flags = block.flags;
+            if(flags.contains(BlockFlag.core)) return 4;
+            if(flags.contains(BlockFlag.shield) || flags.contains(BlockFlag.reactor) || block instanceof BaseShield) return 3;
+            if(flags.contains(BlockFlag.turret)) return 2;
+            if(flags.contains(BlockFlag.generator) || block instanceof PowerGenerator) return 1;
+            return 0;
+        }
+
+        @Nullable Alert take(@Nullable Team viewer, double now, boolean slotFree){
+            if(viewer != owner || now < next - cooldown || pending == null && now >= next) clear();
+            var result = pending;
+            pending = null;
+            if(result == null) return null;
+            if(!slotFree || result.expired(now)){
+                clear();
+                return null;
+            }
+            next = now + cooldown;
+            return result;
         }
     }
 
@@ -98,6 +182,7 @@ public final class WatchWindows{
     }
 
     private static void closeAll(){
+        alerts.clear();
         while(windows.any()) windows.peek().close();
         nextWindow = 0;
     }
@@ -119,12 +204,19 @@ public final class WatchWindows{
         @Nullable FrameBuffer buffer;
         @Nullable Player following;
         @Nullable BaseDialog playerPicker;
+        @Nullable Alert alert;
         float layoutWidth;
 
-        WatchWindow(int slot){
+        WatchWindow(int slot, @Nullable Alert alert){
             this.slot = slot;
-            view.position.set(Core.camera.position);
-            setViewWidth(Mathf.clamp(Core.camera.width * 0.65f, 96f, 480f));
+            this.alert = alert;
+            if(alert == null){
+                view.position.set(Core.camera.position);
+                setViewWidth(Mathf.clamp(Core.camera.width * 0.65f, 96f, 480f));
+            }else{
+                view.position.set(alert.x, alert.y);
+                setViewWidth(40f * tilesize);
+            }
 
             background(Tex.pane);
             touchable = Touchable.enabled;
@@ -148,9 +240,13 @@ public final class WatchWindows{
                 var moveWindow = drag(true);
                 grip.addListener(moveWindow);
                 title.addListener(moveWindow);
-                head.button(Icon.players, Styles.cleari, this::pickPlayer).size(28f).tooltip("@client.watch.follow");
-                head.button(Icon.map, Styles.cleari, this::centerOnMainCamera).size(28f).tooltip("@client.watch.center");
-                head.button(Icon.cancel, Styles.cleari, this::close).size(28f).tooltip("@client.watch.close");
+                if(alert != null){
+                    head.button(Icon.lockSmall, Styles.cleari, this::pin).size(28f).tooltip("@client.watch.pin")
+                        .visible(() -> this.alert != null);
+                }
+                head.button(Icon.playersSmall, Styles.cleari, this::pickPlayer).size(28f).tooltip("@client.watch.follow");
+                head.button(Icon.mapSmall, Styles.cleari, this::centerOnMainCamera).size(28f).tooltip("@client.watch.center");
+                head.button(Icon.cancelSmall, Styles.cleari, this::close).size(28f).tooltip("@client.watch.close");
             }).growX().row();
 
             canvas = new Element(){
@@ -159,6 +255,12 @@ public final class WatchWindows{
                     if(buffer == null) return;
                     Draw.color(Color.white, parentAlpha);
                     Draw.rect(picture, x + width / 2f, y + height / 2f, width, height);
+                    if(WatchWindow.this.alert != null){
+                        Draw.color(Pal.remove, parentAlpha);
+                        Lines.stroke(1.7f);
+                        Lines.circle(x + width / 2f, y + height / 2f, 10f + Mathf.absin(6f, 5f));
+                        Lines.stroke(1f);
+                    }
                     Draw.color();
                 }
             };
@@ -189,9 +291,16 @@ public final class WatchWindows{
         }
 
         private String title(){
+            if(alert != null) return Core.bundle.format("client.watch.emergency",
+                Math.max(0, Alert.seconds - (int)((state.tick - alert.tick) / 60)), alert.block.localizedName);
             if(following == null) return Core.bundle.format("client.watch.title", slot + 1);
             return visiblePlayer(following) ? displayName(following)
                 : Core.bundle.format("client.watch.waiting", displayName(following));
+        }
+
+        private void pin(){
+            if(emergency == this) emergency = null;
+            alert = null;
         }
 
         private String viewTile(){
@@ -231,6 +340,7 @@ public final class WatchWindows{
                         moveBy(dx, dy);
                         clamp();
                     }else{
+                        pin();
                         following = null;
                         view.position.add(-dx * view.width / canvas.getWidth(), -dy * view.height / canvas.getHeight());
                         clampView();
@@ -265,12 +375,14 @@ public final class WatchWindows{
         }
 
         private void centerOnMainCamera(){
+            pin();
             following = null;
             view.position.set(Core.camera.position);
             clampView();
         }
 
         private void pickPlayer(){
+            pin();
             var dialog = new BaseDialog("@client.watch.follow");
             playerPicker = dialog;
             Table choices = new Table();
@@ -319,6 +431,7 @@ public final class WatchWindows{
         }
 
         void close(){
+            pin();
             windows.remove(this);
             if(playerPicker != null) playerPicker.hide();
             if(canvas.hasScroll()) Core.scene.setScrollFocus(null);

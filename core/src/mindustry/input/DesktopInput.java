@@ -85,6 +85,7 @@ public class DesktopInput extends InputHandler{
     private float buildPlanMouseOffsetX, buildPlanMouseOffsetY;
     private boolean changedCursor, pressedCommandRect;
     private boolean undoPressed;
+    private SchematicRepeat repeat;
 
 
     // Client Vars
@@ -96,6 +97,7 @@ public class DesktopInput extends InputHandler{
 
     @Override
     public void reset(){
+        finishRepeat(false);
         super.reset();
         setPanning(false);
         dragX = Float.NaN;
@@ -119,6 +121,11 @@ public class DesktopInput extends InputHandler{
                     if(mode == placing && conveyorRouteCount() > 1){
                         str.append("\n").append(bundle.format("client.routes.hint", conveyorRouteIndex(),
                             conveyorRouteCount(), Binding.nextConveyorRoute.value.key.getName()));
+                    }
+                    if(repeat != null){
+                        str.append("\n").append(bundle.format("client.repeat.active", repeat.ready, repeat.total,
+                            Binding.select.value.key.getName(), Binding.deselect.value.key.getName()));
+                        if(repeat.capped) str.append("\n").append(bundle.get("client.repeat.limit"));
                     }
                     if(Core.settings.getBool("hints")) {
                         if (isFreezeQueueing) {
@@ -175,8 +182,12 @@ public class DesktopInput extends InputHandler{
                             str.append("\n").append(bundle.format("client.resetcamera", Binding.resetCamera.value.key.toString()));
                         }
 
-                        if(selectPlans.any()){ // Any selection
+                        if(selectPlans.any() && repeat == null){
                             str.append("\n").append(bundle.format("schematic.flip", Binding.schematicFlipX.value.key.toString(), Binding.schematicFlipY.value.key.toString()));
+                            if(Binding.schematicRepeat.value.key != KeyCode.unset){
+                                str.append("\n").append(bundle.format("client.repeat.hint", Binding.schematicRepeat.value.key.getName(),
+                                    Binding.select.value.key.getName()));
+                            }
                         }
                     }
 
@@ -270,7 +281,8 @@ public class DesktopInput extends InputHandler{
         for(int i = 0; i < size; i++){
             var plan = items[i];
             plan.animScale = 1f;
-            drawPlan(plan, plan.cachedValid = validPlace(plan.x, plan.y, plan.block, plan.rotation), alpha);
+            if(repeat == null) plan.cachedValid = validPlace(plan.x, plan.y, plan.block, plan.rotation);
+            drawPlan(plan, plan.cachedValid, alpha);
         }
 
         //draw schematic plans - over version, cached results
@@ -382,10 +394,19 @@ public class DesktopInput extends InputHandler{
         undoPressed = state.isGame() && !locked && !player.dead() && !scene.hasDialog() && !scene.hasKeyboard()
             && !ui.chatfrag.shown() && !ui.consolefrag.shown() && !commandMode
             && settings.getBool("buildhistory", true) && input.keyTap(Binding.undo);
-        if(undoPressed){
-            int cancelled = undoBuildPlacement();
-            new Toast(1f).add(cancelled == 0 ? bundle.get("client.buildhistory.empty") :
-                bundle.format("client.buildhistory.undone", cancelled));
+        if(undoPressed && repeat == null){
+            var result = undoPlacement();
+            String message;
+            if(result.notice() != null){
+                message = bundle.get(result.notice());
+            }else if(result.breaking() == 0){
+                message = bundle.format("client.buildhistory.undone", result.cancelled());
+            }else if(result.cancelled() == 0){
+                message = bundle.format("client.buildhistory.breaking", result.breaking());
+            }else{
+                message = bundle.format("client.buildhistory.mixed", result.cancelled(), result.breaking());
+            }
+            new Toast(1.5f).add(message);
         }
         if(scene.getKeyboardFocus() == null){
             if(input.keyTap(Binding.showInvertedTurretRanges)) showingInvTurrets = !showingInvTurrets;
@@ -640,7 +661,7 @@ public class DesktopInput extends InputHandler{
                 TileMenu.show(cursor);
             }
 
-            if((input.keyDown(Binding.control) || input.shift()) && input.keyTap(Binding.select)){
+            if(!repeatModifier() && (input.keyDown(Binding.control) || input.shift()) && input.keyTap(Binding.select)){
                 Unit on = selectedUnit(true);
                 var build = selectedControlBuild();
                 boolean hidingAirUnits = ClientVars.hidingAirUnits;
@@ -740,6 +761,12 @@ public class DesktopInput extends InputHandler{
             }
         }
 
+        if(repeat != null && (state.isMenu() || locked || player.dead() || player.unit() != repeat.builder
+            || scene.hasDialog() || scene.hasKeyboard() || ui.chatfrag.shown() || ui.consolefrag.shown()
+            || commandMode || mode != none || isPlacing())){
+            finishRepeat(false);
+        }
+
         if(state.isMenu() || Core.scene.hasDialog()){
             if(!Core.input.keyDown(Binding.select)) player.shooting = false;
             if(mode == breaking && !Core.input.keyDown(Binding.breakBlock)) mode = none;
@@ -759,7 +786,7 @@ public class DesktopInput extends InputHandler{
             renderer.scaleCamera(Core.input.axisTap(Binding.zoom));
         }
 
-        if(Core.input.keyTap(Binding.select) && !Core.scene.hasMouse()){
+        if(Core.input.keyTap(Binding.select) && !Core.scene.hasMouse() && !repeatModifier()){
             Tile selected = world.tileWorld(input.mouseWorldX(), input.mouseWorldY());
             if(selected != null){
                 Call.tileTap(player, selected);
@@ -810,6 +837,7 @@ public class DesktopInput extends InputHandler{
 
     @Override
     public void useSchematic(Schematic schem, boolean checkHidden){
+        finishRepeat(false);
         block = null;
         schematicX = tileX(getMouseX());
         schematicY = tileY(getMouseY());
@@ -817,6 +845,49 @@ public class DesktopInput extends InputHandler{
         selectPlans.clear();
         selectPlans.addAll(schematics.toPlans(schem, schematicX, schematicY, checkHidden));
         mode = none;
+    }
+
+    private boolean repeatModifier(){
+        return selectPlans.any() && input.modifierDown(Binding.schematicRepeat);
+    }
+
+    /** Excludes red copies that won't be queued when the mouse is released. */
+    public Seq<BuildPlan> schematicCostPlans(){
+        return repeat == null ? selectPlans : repeat.accepted;
+    }
+
+    private void finishRepeat(boolean commit){
+        if(repeat == null) return;
+        repeat.finish(commit);
+        repeat = null;
+    }
+
+    @Override
+    protected int schemOriginX(){
+        return repeat == null ? super.schemOriginX() : schematicX;
+    }
+
+    @Override
+    protected int schemOriginY(){
+        return repeat == null ? super.schemOriginY() : schematicY;
+    }
+
+    private void flipSchematic(Seq<BuildPlan> plans){
+        if(!undoPressed && input.keyTap(Binding.schematicFlipX) && !(input.shift() && input.keyTap(Binding.navigateToCursor))){
+            flipPlans(plans, true);
+        }
+        if(input.keyTap(Binding.schematicFlipY) && !(input.shift() && input.keyTap(Binding.autoTransfer))){
+            flipPlans(plans, false);
+        }
+    }
+
+    private void moveSchematic(int x, int y){
+        for(var plan : selectPlans){
+            plan.x += x - schematicX;
+            plan.y += y - schematicY;
+        }
+        schematicX = x;
+        schematicY = y;
     }
 
     @Override
@@ -890,17 +961,25 @@ public class DesktopInput extends InputHandler{
             buildWasAutoPaused = true;
         }
 
-        if(!selectPlans.isEmpty()){
-            int shiftX = rawCursorX - schematicX, shiftY = rawCursorY - schematicY;
-
-            selectPlans.each(s -> {
-                s.x += shiftX;
-                s.y += shiftY;
-            });
-
-            schematicX += shiftX;
-            schematicY += shiftY;
+        if(repeat != null){
+            boolean released = input.keyRelease(Binding.select);
+            if(undoPressed || input.keyTap(Binding.deselect) || input.keyTap(Binding.breakBlock) || input.keyTap(Binding.menu)
+                || input.keyTap(Binding.clearBuilding) || input.keyTap(Binding.schematicSelect) || input.keyTap(Binding.rebuildSelect)
+                || !released && !input.keyDown(Binding.select) || released && scene.hasMouse()){
+                finishRepeat(false);
+            }else{
+                flipSchematic(repeat.template);
+                if(!WatchWindows.ownsScroll() && !input.keyDown(Binding.diagonalPlacement) && (int)input.axisTap(Binding.rotate) != 0){
+                    rotatePlans(repeat.template, Mathf.sign(input.axisTap(Binding.rotate)));
+                }
+                repeat.update(rawCursorX, rawCursorY);
+                if(released) finishRepeat(true);
+            }
+            if(repeat == null) moveSchematic(rawCursorX, rawCursorY);
+            cursorType = SystemCursor.hand;
+            return;
         }
+        if(selectPlans.any()) moveSchematic(rawCursorX, rawCursorY);
 
         if(Core.input.keyTap(Binding.deselect) && !ui.minimapfrag.shown() && !isPlacing() && player.unit().plans.isEmpty() && !commandMode){
             player.unit().mineTile = null;
@@ -951,15 +1030,7 @@ public class DesktopInput extends InputHandler{
             }
         }
 
-        if(!selectPlans.isEmpty()){
-            if(!undoPressed && Core.input.keyTap(Binding.schematicFlipX) && !(input.shift() && input.keyTap(Binding.navigateToCursor))){ // Don't rotate when shift is held, if shift is held navigate instead.
-                flipPlans(selectPlans, true);
-            }
-
-            if(Core.input.keyTap(Binding.schematicFlipY) && !(input.shift() && input.keyTap(Binding.autoTransfer))){
-                flipPlans(selectPlans, false);
-            }
-        }
+        if(selectPlans.any()) flipSchematic(selectPlans);
 
         if(splan != null){
             int x = Math.round((Core.input.mouseWorld().x + buildPlanMouseOffsetX) / tilesize);
@@ -1018,6 +1089,17 @@ public class DesktopInput extends InputHandler{
 
             if(Core.input.keyDown(Binding.breakBlock)){
                 mode = none;
+            }else if(repeatModifier()){
+                movedPlan = true;
+                if(!scene.hasKeyboard() && !commandMode && mode == none && !undoPressed){
+                    repeat = SchematicRepeat.begin(this, rawCursorX, rawCursorY);
+                    if(repeat == null){
+                        new Toast(2f).add(bundle.get("client.repeat.unsupported"));
+                    }else if(input.keyRelease(Binding.select)){
+                        finishRepeat(true);
+                    }
+                }
+                return;
             }else if(selectPlans.any()){
                 flushPlans(
                     temp.selectFrom(selectPlans, s -> (state.rules.editor || s.block.isVisible()) || s.block instanceof CoreBlock),
@@ -1291,6 +1373,7 @@ public class DesktopInput extends InputHandler{
         super.updateState();
 
         if(state.isMenu()){
+            finishRepeat(false);
             lastSchematic = null;
             droppingItem = false;
             mode = none;
