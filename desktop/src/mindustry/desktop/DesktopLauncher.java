@@ -129,7 +129,7 @@ public class DesktopLauncher extends ClientLauncher{
                     }
                 }
                 if(!(OS.isMac && Version.build != -1)){
-                    setWindowIcon(FileType.internal, "icons/foo_64.png"); // FINISHME: Why don't we just replace icon_64.png?
+                    setWindowIcon(FileType.internal, "icons/morj_64.png");
                 }
             }});
         }catch(Throwable e){
@@ -137,8 +137,11 @@ public class DesktopLauncher extends ClientLauncher{
         }
     }
 
-    private static String getWindowTitle() {
-        return Strings.format("Mindustry (v@) | Foo's Client (@) | @/@ Mods Enabled", Version.buildString(), Version.clientVersion.equals("v0.0.0") ? "Dev" : Version.clientVersion, mods == null ? 0 : mods.mods.count(Mods.LoadedMod::enabled), mods == null ? 0 : mods.mods.size);
+    private static String getWindowTitle(){
+        String clientVersion = Version.clientVersion.equals("v0.0.0") ? "Dev" : Version.clientVersion;
+        String title = Strings.format("Mindustry @ | Foo's Client @", Version.buildString(), clientVersion);
+        if(mods == null || mods.mods.isEmpty()) return title;
+        return Strings.format("@ | @ @/@", title, Core.bundle.get("mods"), mods.mods.count(Mods.LoadedMod::enabled), mods.mods.size);
     }
 
     @Override
